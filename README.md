@@ -21,6 +21,7 @@ Phronix boots as a UEFI application, takes over the machine, sets up its own pag
 - a round-robin scheduler driven by the timer interrupt
 - a user shell with common file and system commands
 - running programs from the filesystem, with their exit status returned to the parent
+- replacing a running image in place with `exec`
 - a small `/bin/hello` program used to exercise spawning
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.

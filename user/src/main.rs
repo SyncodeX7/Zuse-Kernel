@@ -17,6 +17,7 @@ const SYS_OPEN: usize = 2;
 const SYS_CLOSE: usize = 3;
 const SYS_GETPID: usize = 39;
 const SYS_EXIT: usize = 60;
+const SYS_EXEC: usize = 59;
 const SYS_UNAME: usize = 63;
 const SYS_GETCWD: usize = 79;
 const SYS_CHDIR: usize = 80;
@@ -223,6 +224,7 @@ fn run(line: &str) -> bool {
             puts("uptime            time since boot\n");
             puts("sleep <seconds>   wait for a while\n");
             puts("run <path>        run another program\n");
+            puts("exec <path>       replace this shell with a program\n");
             puts("date              read the hardware clock\n");
             puts("pwd               print the working directory\n");
             puts("ls [path]         list a directory\n");
@@ -284,6 +286,18 @@ fn run(line: &str) -> bool {
         "sleep" => {
             let seconds = parts.next().unwrap_or("1").parse::<u64>().unwrap_or(1);
             syscall1(SYS_SLEEP, seconds.saturating_mul(1000) as usize);
+        }
+        "exec" => {
+            let Some(text) = parts.next() else {
+                puts("usage: exec <path>\n");
+                return true;
+            };
+            let path = prepare(&mut path_buffer, text);
+            if syscall1(SYS_EXEC, path.as_ptr() as usize) < 0 {
+                puts("exec: cannot load ");
+                puts(text);
+                puts("\n");
+            }
         }
         "run" => {
             let Some(text) = parts.next() else {

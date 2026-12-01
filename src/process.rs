@@ -160,19 +160,7 @@ pub fn spawn_path(path: &str) -> Result<i32, ()> {
 }
 
 fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
-    let root = paging::new_space().ok_or(())?;
-    let entry = elf::load(image, root).ok_or(())?;
-
-    let mut page = STACK_TOP - STACK_SIZE;
-    while page < STACK_TOP {
-        let frame = frames::alloc_frame().ok_or(())?;
-        let flags = paging::PRESENT | paging::WRITE | paging::USER;
-        if !paging::map_page_in(root, page, frame, flags) {
-            return Err(());
-        }
-        page += 4096;
-    }
-
+    let (root, entry) = build(image)?;
     let stack_top = alloc_kernel_stack().ok_or(())?;
     let context = prepare_frame(stack_top, entry, STACK_TOP - 16);
     let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
@@ -194,6 +182,45 @@ fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
     };
     table[slot] = Some(process);
     Ok(pid)
+}
+
+fn build(image: &[u8]) -> Result<(u64, u64), ()> {
+    let root = paging::new_space().ok_or(())?;
+    let entry = elf::load(image, root).ok_or(())?;
+
+    let mut page = STACK_TOP - STACK_SIZE;
+    while page < STACK_TOP {
+        let frame = frames::alloc_frame().ok_or(())?;
+        let flags = paging::PRESENT | paging::WRITE | paging::USER;
+        if !paging::map_page_in(root, page, frame, flags) {
+            return Err(());
+        }
+        page += 4096;
+    }
+
+    Ok((root, entry))
+}
+
+pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
+    let fs = vfs::get().ok_or(())?;
+    let image = fs.read("/", path).map_err(|_| ())?;
+    let (root, entry) = build(&image)?;
+
+    let pid = CURRENT.load(Ordering::Acquire);
+    {
+        let mut table = PROCESSES.lock();
+        let Some(process) = table
+            .iter_mut()
+            .flatten()
+            .find(|process| process.pid == pid)
+        else {
+            return Err(());
+        };
+        process.root = root;
+    }
+
+    paging::activate(root);
+    Ok((entry, STACK_TOP - 16))
 }
 
 fn alloc_kernel_stack() -> Option<u64> {

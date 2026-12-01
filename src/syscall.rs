@@ -20,6 +20,7 @@ const SYS_CLOSE: usize = 3;
 const SYS_LSEEK: usize = 8;
 const SYS_GETPID: usize = 39;
 const SYS_EXIT: usize = 60;
+const SYS_EXEC: usize = 59;
 const SYS_UNAME: usize = 63;
 const SYS_GETCWD: usize = 79;
 const SYS_CHDIR: usize = 80;
@@ -87,6 +88,42 @@ pub fn handle(registers: &mut Registers) -> u64 {
         };
         return match process::spawn_path(&path) {
             Ok(pid) => process::wait_for_child(registers, pid),
+            Err(()) => {
+                registers.rax = ENOEXEC as u64;
+                0
+            }
+        };
+    }
+
+    if number == SYS_EXEC {
+        let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
+            registers.rax = EINVAL as u64;
+            return 0;
+        };
+        return match process::exec_path(&path) {
+            Ok((entry, stack)) => {
+                registers.r15 = 0;
+                registers.r14 = 0;
+                registers.r13 = 0;
+                registers.r12 = 0;
+                registers.r11 = 0;
+                registers.r10 = 0;
+                registers.r9 = 0;
+                registers.r8 = 0;
+                registers.rbp = 0;
+                registers.rdi = 0;
+                registers.rsi = 0;
+                registers.rdx = 0;
+                registers.rcx = 0;
+                registers.rbx = 0;
+                registers.rax = 0;
+                registers.rip = entry;
+                registers.cs = 0x23;
+                registers.rflags = 0x202;
+                registers.rsp = stack;
+                registers.ss = 0x1b;
+                0
+            }
             Err(()) => {
                 registers.rax = ENOEXEC as u64;
                 0
