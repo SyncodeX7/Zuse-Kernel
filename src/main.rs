@@ -21,6 +21,9 @@ use core::panic::PanicInfo;
 
 use uefi::{Handle, Status, SystemTable};
 
+static INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/init.elf"));
+static HELLO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello.elf"));
+
 #[global_allocator]
 static ALLOCATOR: mem::heap::Heap = mem::heap::Heap::new();
 
@@ -84,10 +87,12 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let fs: &'static vfs::FileSystem =
         alloc::boxed::Box::leak(alloc::boxed::Box::new(vfs::FileSystem::new()));
     vfs::install(fs);
+    let _ = fs.write("/", "bin/init", INIT);
+    let _ = fs.write("/", "bin/hello", HELLO);
     syscall::init();
 
     println!("starting init");
-    match process::run_init() {
+    match process::run_path("/bin/init") {
         Ok(code) => println!("init exited with status {}", code),
         Err(()) => println!("could not load the init program"),
     }

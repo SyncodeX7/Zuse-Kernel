@@ -26,12 +26,15 @@ const SYS_CHDIR: usize = 80;
 const SYS_MKDIR: usize = 83;
 const SYS_UNLINK: usize = 87;
 const SYS_GETUID: usize = 102;
+const SYS_GETPPID: usize = 110;
 const SYS_DATE: usize = 1000;
 const SYS_CLEAR: usize = 1001;
 const SYS_REBOOT: usize = 1002;
 const SYS_HALT: usize = 1003;
 const SYS_UPTIME: usize = 1004;
 const SYS_LIST: usize = 1005;
+const SYS_SPAWN: usize = 1006;
+const SYS_SLEEP: usize = 1007;
 
 const O_WRITE: usize = 1;
 const O_RDWR: usize = 2;
@@ -41,6 +44,7 @@ const O_APPEND: usize = 0x400;
 const O_DIRECTORY: usize = 0x10000;
 
 const ENOENT: isize = -2;
+const ENOEXEC: isize = -8;
 const EBADF: isize = -9;
 const EACCES: isize = -13;
 const EEXIST: isize = -17;
@@ -92,7 +96,7 @@ pub fn handle(registers: &mut Registers) {
             registers.rsi as isize,
             registers.rdx as usize,
         ),
-        SYS_GETPID => 1,
+        SYS_GETPID => process::current_pid() as isize,
         SYS_EXIT => {
             process::exit_to_kernel(registers.rdi as i32);
         }
@@ -102,6 +106,7 @@ pub fn handle(registers: &mut Registers) {
         SYS_MKDIR => mkdir(registers.rdi as usize),
         SYS_UNLINK => unlink(registers.rdi as usize),
         SYS_GETUID => 0,
+        SYS_GETPPID => 0,
         SYS_DATE => date(registers.rdi as usize, registers.rsi as usize),
         SYS_CLEAR => {
             console::clear();
@@ -119,6 +124,11 @@ pub fn handle(registers: &mut Registers) {
             registers.rsi as usize,
             registers.rdx as usize,
         ),
+        SYS_SPAWN => spawn(registers.rdi as usize),
+        SYS_SLEEP => {
+            timer::sleep_ms(registers.rdi);
+            0
+        }
         _ => -38,
     };
 
@@ -440,6 +450,16 @@ fn list(pointer: usize, buffer: usize, size: usize) -> isize {
         return EINVAL;
     }
     count as isize
+}
+
+fn spawn(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    match process::run_path(&path) {
+        Ok(code) => code as isize,
+        Err(()) => ENOEXEC,
+    }
 }
 
 fn errno(error: Error) -> isize {

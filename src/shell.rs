@@ -67,7 +67,8 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             println!("uptime            time since the timer started");
             println!("date              read the hardware clock");
             println!("sleep <seconds>   wait for a while");
-            println!("user              run the user space init");
+            println!("init              run the user space init");
+            println!("run <path>        run a user program");
             println!("pwd               print the working directory");
             println!("ls [path]         list a directory");
             println!("cd [path]         change directory");
@@ -123,11 +124,22 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             let seconds = words.next().unwrap_or("1").parse::<u64>().unwrap_or(1);
             timer::sleep_ms(seconds.saturating_mul(1000));
         }
-        "user" => {
+        "init" => {
             println!("starting user init");
-            match crate::process::run_init() {
+            match crate::process::run_path("/bin/init") {
                 Ok(code) => println!("init exited with status {}", code),
                 Err(()) => println!("could not load the init program"),
+            }
+        }
+        "run" => {
+            let path = words.next().unwrap_or("");
+            if path.is_empty() {
+                println!("usage: run <path>");
+                return;
+            }
+            match crate::process::run_path(path) {
+                Ok(code) => println!("{} exited with status {}", path, code),
+                Err(()) => println!("run: {}: could not load the program", path),
             }
         }
         "pwd" => println!("{}", cwd),

@@ -14,11 +14,14 @@ Phronix boots as a UEFI application, takes over the machine, sets up its own pag
 - the native framebuffer console, with COM1 mirrored alongside it
 - PIC remapping, a 100 Hz PIT, PS/2 keyboard input, and the RTC
 - an in-memory filesystem with directories and files
-- an ELF64 loader and a ring-3 user program
-- a syscall interface for files, the console, time, and process exit
+- an ELF64 loader and ring-3 user programs
+- a syscall interface for files, the console, time, processes, and exit
+- separate address spaces and kernel stacks for nested programs
 - a user shell with common file and system commands
+- running programs from the filesystem, with their exit status returned to the parent
+- a small `/bin/hello` program used to exercise spawning
 
-There is still only one process and no scheduler, and the filesystem lives entirely in memory. Those are the next pieces.
+Processes only run one at a time for now: `spawn` waits for the child to exit. There is no scheduler yet, and the filesystem lives entirely in memory. Those are the next pieces.
 
 ## building
 

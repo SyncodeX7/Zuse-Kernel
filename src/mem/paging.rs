@@ -25,8 +25,8 @@ pub fn direct_gib() -> u64 {
     DIRECT_GIB
 }
 
-pub fn kernel_root() -> u64 {
-    KERNEL.load(Ordering::Acquire)
+pub fn current_root() -> u64 {
+    CURRENT.load(Ordering::Acquire)
 }
 
 pub fn new_space() -> Option<u64> {
