@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use crate::arch::x86_64::cpu;
+use crate::arch::x86_64::{cpu, rtc, timer};
 use crate::mem;
 use crate::vfs::{Error, FileSystem, Kind};
 
@@ -26,7 +26,7 @@ fn read_line(buffer: &mut [u8]) -> Option<&str> {
     let mut len = 0usize;
 
     loop {
-        let key = crate::uefi::input::read_key();
+        let key = crate::console::read_key();
         match key {
             0x000d | 0x000a => {
                 println!();
@@ -64,6 +64,10 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             println!("uname             system name and version");
             println!("cpu               processor vendor and model");
             println!("mem               heap and firmware memory report");
+            println!("uptime            time since the timer started");
+            println!("date              read the hardware clock");
+            println!("sleep <seconds>   wait for a while");
+            println!("user              run the user space init");
             println!("pwd               print the working directory");
             println!("ls [path]         list a directory");
             println!("cd [path]         change directory");
@@ -74,6 +78,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             println!("rm <path>         remove a file or empty directory");
             println!("clear             clear the screen");
             println!("reboot            reset the machine");
+            println!("shutdown          power the machine off");
             println!("halt              stop the cpu");
             println!("panic             crash on purpose");
         }
@@ -99,7 +104,32 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
                 println!("cpu: {} {}", vendor, brand);
             }
         }
-        "mem" => mem::print_report(),
+        "mem" => mem::report(),
+        "uptime" => {
+            let total = timer::uptime_ms() / 1000;
+            let hours = total / 3600;
+            let minutes = total % 3600 / 60;
+            let seconds = total % 60;
+            println!("up {}:{:02}:{:02}", hours, minutes, seconds);
+        }
+        "date" => match rtc::now() {
+            Some(now) => println!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                now.year, now.month, now.day, now.hour, now.minute, now.second
+            ),
+            None => println!("date: clock unavailable"),
+        },
+        "sleep" => {
+            let seconds = words.next().unwrap_or("1").parse::<u64>().unwrap_or(1);
+            timer::sleep_ms(seconds.saturating_mul(1000));
+        }
+        "user" => {
+            println!("starting user init");
+            match crate::process::run_init() {
+                Ok(code) => println!("init exited with status {}", code),
+                Err(()) => println!("could not load the init program"),
+            }
+        }
         "pwd" => println!("{}", cwd),
         "ls" => {
             let path = words.next().unwrap_or(".");
@@ -198,10 +228,14 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
                 println!("rm: {}: {}", path, error.message());
             }
         }
-        "clear" => crate::uefi::console::clear(),
+        "clear" => crate::console::clear(),
         "reboot" => {
             println!("restarting");
             crate::uefi::reset();
+        }
+        "shutdown" => {
+            println!("powering off");
+            crate::arch::x86_64::shutdown();
         }
         "halt" => {
             println!("halted");

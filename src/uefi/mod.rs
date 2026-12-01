@@ -33,6 +33,13 @@ pub const LOADED_IMAGE_GUID: Guid = Guid {
     data4: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 };
 
+pub const GRAPHICS_OUTPUT_GUID: Guid = Guid {
+    data1: 0x9042a9de,
+    data2: 0x23dc,
+    data3: 0x4a38,
+    data4: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
+};
+
 #[repr(C)]
 pub struct MemoryDescriptor {
     pub kind: u32,
@@ -57,6 +64,51 @@ pub struct LoadedImage {
     pub image_code_type: u32,
     pub image_data_type: u32,
     pub unload: *mut c_void,
+}
+
+#[repr(C)]
+pub struct GraphicsOutputModeInfo {
+    pub version: u32,
+    pub horizontal_resolution: u32,
+    pub vertical_resolution: u32,
+    pub pixel_format: u32,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+    pub reserved_mask: u32,
+    pub pixels_per_scan_line: u32,
+}
+
+#[repr(C)]
+pub struct GraphicsOutputMode {
+    pub max_mode: u32,
+    pub mode: u32,
+    pub info_size: usize,
+    pub info: *mut GraphicsOutputModeInfo,
+    pub size_of_info: usize,
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: usize,
+}
+
+#[repr(C)]
+pub struct GraphicsOutput {
+    pub query_mode: *mut c_void,
+    pub set_mode: *mut c_void,
+    pub blt: *mut c_void,
+    pub mode: *mut GraphicsOutputMode,
+}
+
+#[derive(Clone, Copy)]
+pub struct GraphicsInfo {
+    pub base: usize,
+    pub size: usize,
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub pixel_format: u32,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
 }
 
 #[repr(C)]
@@ -150,9 +202,19 @@ pub struct BootServices {
     pub start_image: *mut c_void,
     pub exit: *mut c_void,
     pub unload_image: *mut c_void,
-    pub exit_boot_services: *mut c_void,
+    pub exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
     pub get_next_monotonic_count: *mut c_void,
     pub stall: unsafe extern "efiapi" fn(usize) -> Status,
+    pub set_watchdog_timer: unsafe extern "efiapi" fn(usize, u64, usize, *mut c_void) -> Status,
+    pub connect_controller: *mut c_void,
+    pub disconnect_controller: *mut c_void,
+    pub open_protocol: *mut c_void,
+    pub close_protocol: *mut c_void,
+    pub open_protocol_information: *mut c_void,
+    pub protocols_per_handle: *mut c_void,
+    pub locate_handle_buffer: *mut c_void,
+    pub locate_protocol:
+        unsafe extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
 }
 
 #[repr(C)]
@@ -201,6 +263,61 @@ pub fn stall_us(microseconds: usize) {
         unsafe {
             ((*bs).stall)(microseconds);
         }
+    }
+}
+
+pub fn disable_watchdog() {
+    let bs = boot_services();
+    if !bs.is_null() {
+        unsafe {
+            ((*bs).set_watchdog_timer)(0, 0, 0, null_mut());
+        }
+    }
+}
+
+pub fn exit_boot_services(key: usize) -> Status {
+    let bs = boot_services();
+    let image = IMAGE_HANDLE.load(Ordering::Acquire);
+    if bs.is_null() {
+        return usize::MAX;
+    }
+    unsafe { ((*bs).exit_boot_services)(image, key) }
+}
+
+pub fn graphics() -> Option<GraphicsInfo> {
+    let bs = boot_services();
+    if bs.is_null() {
+        return None;
+    }
+
+    let mut interface: *mut c_void = null_mut();
+    let status =
+        unsafe { ((*bs).locate_protocol)(&GRAPHICS_OUTPUT_GUID, null_mut(), &mut interface) };
+    if is_error(status) || interface.is_null() {
+        return None;
+    }
+
+    unsafe {
+        let gop = interface as *const GraphicsOutput;
+        let mode = (*gop).mode;
+        if mode.is_null() {
+            return None;
+        }
+        let info = (*mode).info;
+        if info.is_null() {
+            return None;
+        }
+        Some(GraphicsInfo {
+            base: (*mode).frame_buffer_base as usize,
+            size: (*mode).frame_buffer_size,
+            width: (*info).horizontal_resolution as usize,
+            height: (*info).vertical_resolution as usize,
+            stride: (*info).pixels_per_scan_line as usize,
+            pixel_format: (*info).pixel_format,
+            red_mask: (*info).red_mask,
+            green_mask: (*info).green_mask,
+            blue_mask: (*info).blue_mask,
+        })
     }
 }
 

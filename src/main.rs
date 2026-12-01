@@ -7,9 +7,13 @@ extern crate alloc;
 mod macros;
 
 mod arch;
+mod console;
+mod elf;
 mod mem;
+mod process;
 mod shell;
 mod sync;
+mod syscall;
 mod uefi;
 mod vfs;
 
@@ -25,6 +29,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     uefi::init(image, st);
     arch::x86_64::serial::init();
     uefi::console::clear();
+    uefi::disable_watchdog();
 
     println!("phronix kernel 0.1.0");
     println!("booting on x86_64");
@@ -34,7 +39,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Ok(bytes) => println!("heap: {} KiB at {:#x}", bytes / 1024, mem::heap::base()),
         Err(status) => {
             println!("heap setup failed: {:#x}", status);
-            arch::x86_64::halt();
+            uefi::reset();
         }
     }
 
@@ -43,10 +48,64 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         None => println!("cmdline: (none)"),
     }
 
-    mem::map::print_summary();
+    if mem::map::capture().is_none() {
+        println!("memory map unavailable");
+    }
 
-    let fs = vfs::FileSystem::new();
-    shell::run(&fs);
+    mem::frames::init();
+
+    let graphics = uefi::graphics();
+
+    println!("releasing firmware services");
+
+    if release_boot_services() {
+        match graphics {
+            Some(info) => console::init_native(info),
+            None => console::init_serial(),
+        }
+        println!();
+        println!("phronix kernel 0.1.0");
+        println!("firmware services released");
+    } else {
+        println!("could not leave boot services, staying on firmware console");
+    }
+
+    arch::x86_64::init();
+
+    if mem::paging::init() {
+        println!("paging: direct map of {} GiB", mem::paging::direct_gib());
+    } else {
+        println!("paging: could not build page tables");
+    }
+
+    println!("interrupts: enabled");
+    mem::report();
+
+    let fs: &'static vfs::FileSystem =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(vfs::FileSystem::new()));
+    vfs::install(fs);
+    syscall::init();
+
+    println!("starting init");
+    match process::run_init() {
+        Ok(code) => println!("init exited with status {}", code),
+        Err(()) => println!("could not load the init program"),
+    }
+
+    shell::run(fs);
+}
+
+fn release_boot_services() -> bool {
+    for _ in 0..4 {
+        let Some(key) = mem::map::capture() else {
+            return false;
+        };
+        let status = uefi::exit_boot_services(key);
+        if !uefi::is_error(status) {
+            return true;
+        }
+    }
+    false
 }
 
 #[panic_handler]

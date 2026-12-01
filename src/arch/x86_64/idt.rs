@@ -1,0 +1,66 @@
+use core::arch::asm;
+use core::mem::size_of;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entry {
+    offset_low: u16,
+    selector: u16,
+    ist: u8,
+    flags: u8,
+    offset_mid: u16,
+    offset_high: u32,
+    reserved: u32,
+}
+
+impl Entry {
+    const fn zero() -> Self {
+        Self {
+            offset_low: 0,
+            selector: 0,
+            ist: 0,
+            flags: 0,
+            offset_mid: 0,
+            offset_high: 0,
+            reserved: 0,
+        }
+    }
+
+    fn set(&mut self, handler: u64, selector: u16, flags: u8) {
+        self.offset_low = handler as u16;
+        self.selector = selector;
+        self.ist = 0;
+        self.flags = flags;
+        self.offset_mid = (handler >> 16) as u16;
+        self.offset_high = (handler >> 32) as u32;
+    }
+}
+
+#[repr(C, packed)]
+struct Pointer {
+    limit: u16,
+    base: u64,
+}
+
+static mut IDT: [Entry; 256] = [Entry::zero(); 256];
+
+pub fn init() {
+    unsafe {
+        let table = &raw mut IDT as *mut Entry;
+        for (vector, handler) in isr_stub_table.iter().enumerate() {
+            (*table.add(vector)).set(*handler, 0x08, 0x8e);
+        }
+        (*table.add(0x80)).set(isr_syscall as *const () as usize as u64, 0x08, 0xef);
+
+        let pointer = Pointer {
+            limit: (size_of::<[Entry; 256]>() - 1) as u16,
+            base: table as u64,
+        };
+        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
+    }
+}
+
+unsafe extern "C" {
+    static isr_stub_table: [u64; 48];
+    fn isr_syscall();
+}

@@ -2,19 +2,23 @@
 
 A Unix-like kernel for x86_64, written in Rust. The end goal is a small but complete POSIX system that boots to a usable shell. Redox is the main source of ideas: keep the structure simple, write it all in Rust, and make the interfaces explicit.
 
-Right now Phronix is at the very beginning. It boots as a UEFI application, sets up serial and the text console, reads the firmware memory map, installs a bump allocator, and runs a small shell built into the kernel. The shell exists so kernel code can be exercised before there are user programs or a proper terminal layer.
+Phronix boots as a UEFI application, takes over the machine, sets up its own page tables and interrupt handlers, and starts a small init program in ring 3. That init is a shell: it reads commands from the keyboard or serial port and talks to the kernel through `int 0x80`. If it exits, the kernel drops back to a built-in recovery shell.
 
 ## what works
 
 - booting through My-UEFI-Bootloader
-- the UEFI text console, with COM1 as a fallback when no console is present
-- reading the load options from the bootloader
-- firmware memory map reporting
-- a basic allocator backed by pages claimed at boot
+- leaving UEFI boot services and owning the hardware directly
+- a GDT with kernel and user segments, a TSS, and an IDT
+- a 16 GiB identity direct map built from 2 MiB pages
+- a first-fit heap with splitting and coalescing
+- the native framebuffer console, with COM1 mirrored alongside it
+- PIC remapping, a 100 Hz PIT, PS/2 keyboard input, and the RTC
 - an in-memory filesystem with directories and files
-- an in-kernel shell with a handful of commands
+- an ELF64 loader and a ring-3 user program
+- a syscall interface for files, the console, time, and process exit
+- a user shell with common file and system commands
 
-There is no process model, virtual memory, or syscall interface yet. Those come next.
+There is still only one process and no scheduler, and the filesystem lives entirely in memory. Those are the next pieces.
 
 ## building
 
@@ -39,7 +43,7 @@ Install the usual tools on Arch:
 
 ```
 sudo pacman -S rustup nasm lld qemu-system-x86 edk2-ovmf dosfstools mtools
-rustup target add x86_64-unknown-uefi
+rustup target add x86_64-unknown-uefi x86_64-unknown-none
 ```
 
 Build the kernel only:
@@ -79,11 +83,15 @@ The image ends up at `build/esp.img`. The bootloader menu waits three seconds an
 ```
 src/main.rs            entry point and panic handler
 src/uefi/              firmware tables, console, keyboard, load options
-src/arch/x86_64/       port io, serial, cpuid, halt
-src/mem/               heap and memory map
-src/sync.rs            spin lock
+src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc
+src/mem/               heap, frame allocator, memory map, page tables
+src/console/           native framebuffer and console switching
+src/elf.rs             ELF64 loader
+src/process.rs         user address spaces and the ring-3 entry path
+src/syscall.rs         int 0x80 dispatch
 src/vfs.rs             in-memory filesystem
-src/shell.rs           the built-in command loop
+src/shell.rs           the in-kernel recovery shell
+user/                  the ring-3 init program and its own shell
 boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers
 ```

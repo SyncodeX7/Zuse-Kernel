@@ -24,10 +24,24 @@ pub fn write_byte(byte: u8) {
 }
 
 pub fn write_str(text: &str) {
-    for byte in text.bytes() {
+    write_bytes(text.as_bytes());
+}
+
+pub fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
         if byte == b'\n' {
             write_byte(b'\r');
         }
         write_byte(byte);
+    }
+}
+
+pub fn try_read_byte() -> Option<u8> {
+    unsafe {
+        if inb(COM1 + 5) & 1 != 0 {
+            Some(inb(COM1))
+        } else {
+            None
+        }
     }
 }

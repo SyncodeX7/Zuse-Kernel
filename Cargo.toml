@@ -8,6 +8,9 @@ description = "The Phronix kernel"
 repository = "https://github.com/SyncodeX7/Phronix-Kernel"
 readme = "README.md"
 
+[dependencies]
+font8x8 = { version = "0.3.1", default-features = false }
+
 [[bin]]
 name = "phronix"
 path = "src/main.rs"

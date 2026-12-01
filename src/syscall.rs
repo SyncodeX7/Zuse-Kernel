@@ -1,0 +1,513 @@
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::arch::x86_64::interrupts::Registers;
+use crate::arch::x86_64::{rtc, timer};
+use crate::console;
+use crate::mem::paging;
+use crate::process;
+use crate::sync::SpinLock;
+use crate::vfs::{self, Error, Kind, NodeRef};
+
+const MAX_IO: usize = 64 * 1024;
+const MAX_PATH: usize = 512;
+
+const SYS_READ: usize = 0;
+const SYS_WRITE: usize = 1;
+const SYS_OPEN: usize = 2;
+const SYS_CLOSE: usize = 3;
+const SYS_LSEEK: usize = 8;
+const SYS_GETPID: usize = 39;
+const SYS_EXIT: usize = 60;
+const SYS_UNAME: usize = 63;
+const SYS_GETCWD: usize = 79;
+const SYS_CHDIR: usize = 80;
+const SYS_MKDIR: usize = 83;
+const SYS_UNLINK: usize = 87;
+const SYS_GETUID: usize = 102;
+const SYS_DATE: usize = 1000;
+const SYS_CLEAR: usize = 1001;
+const SYS_REBOOT: usize = 1002;
+const SYS_HALT: usize = 1003;
+const SYS_UPTIME: usize = 1004;
+const SYS_LIST: usize = 1005;
+
+const O_WRITE: usize = 1;
+const O_RDWR: usize = 2;
+const O_CREAT: usize = 0x40;
+const O_TRUNC: usize = 0x200;
+const O_APPEND: usize = 0x400;
+const O_DIRECTORY: usize = 0x10000;
+
+const ENOENT: isize = -2;
+const EBADF: isize = -9;
+const EACCES: isize = -13;
+const EEXIST: isize = -17;
+const ENOTDIR: isize = -20;
+const EISDIR: isize = -21;
+const EINVAL: isize = -22;
+const ENFILE: isize = -23;
+const ERANGE: isize = -34;
+
+struct Fd {
+    node: NodeRef,
+    offset: usize,
+    writable: bool,
+    append: bool,
+}
+
+static FDS: SpinLock<[Option<Fd>; 32]> = SpinLock::new([const { None }; 32]);
+static CWD: SpinLock<String> = SpinLock::new(String::new());
+
+pub fn init() {
+    *CWD.lock() = String::from("/");
+    let mut table = FDS.lock();
+    for slot in table.iter_mut() {
+        *slot = None;
+    }
+}
+
+pub fn handle(registers: &mut Registers) {
+    let number = registers.rax as usize;
+    let result = match number {
+        SYS_READ => read(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        SYS_WRITE => write(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        SYS_OPEN => open(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        SYS_CLOSE => close(registers.rdi as usize),
+        SYS_LSEEK => lseek(
+            registers.rdi as usize,
+            registers.rsi as isize,
+            registers.rdx as usize,
+        ),
+        SYS_GETPID => 1,
+        SYS_EXIT => {
+            process::exit_to_kernel(registers.rdi as i32);
+        }
+        SYS_UNAME => uname(registers.rdi as usize),
+        SYS_GETCWD => getcwd(registers.rdi as usize, registers.rsi as usize),
+        SYS_CHDIR => chdir(registers.rdi as usize),
+        SYS_MKDIR => mkdir(registers.rdi as usize),
+        SYS_UNLINK => unlink(registers.rdi as usize),
+        SYS_GETUID => 0,
+        SYS_DATE => date(registers.rdi as usize, registers.rsi as usize),
+        SYS_CLEAR => {
+            console::clear();
+            0
+        }
+        SYS_REBOOT => {
+            crate::uefi::reset();
+        }
+        SYS_HALT => {
+            crate::arch::x86_64::halt();
+        }
+        SYS_UPTIME => timer::uptime_ms() as isize,
+        SYS_LIST => list(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        _ => -38,
+    };
+
+    registers.rax = result as u64;
+}
+
+fn read(fd: usize, pointer: usize, count: usize) -> isize {
+    if count == 0 {
+        return 0;
+    }
+
+    if fd == 0 {
+        let key = console::read_key();
+        let byte = match key {
+            0x000d => b'\n',
+            0x0008 => 0x7f,
+            value if value < 0x100 => value as u8,
+            _ => 0,
+        };
+        if !copy_to_user(pointer, &[byte]) {
+            return EINVAL;
+        }
+        return 1;
+    }
+
+    if fd >= FDS.lock().len() {
+        return EBADF;
+    }
+
+    let meta = {
+        let table = FDS.lock();
+        table[fd]
+            .as_ref()
+            .map(|fd| (fd.node.clone(), fd.offset, fd.writable, fd.append))
+    };
+    let Some((node, offset, _, _)) = meta else {
+        return EBADF;
+    };
+
+    if node.lock().kind() == Kind::Dir {
+        return EISDIR;
+    }
+
+    let want = count.min(MAX_IO);
+    let mut buffer = vec![0u8; want];
+    let read = node.lock().read_at(offset, &mut buffer);
+    if read > 0 {
+        let mut table = FDS.lock();
+        if let Some(slot) = table[fd].as_mut() {
+            slot.offset = offset + read;
+        }
+    }
+
+    if !copy_to_user(pointer, &buffer[..read]) {
+        return EINVAL;
+    }
+    read as isize
+}
+
+fn write(fd: usize, pointer: usize, count: usize) -> isize {
+    if count == 0 {
+        return 0;
+    }
+
+    let want = count.min(MAX_IO);
+    let Some(data) = copy_from_user(pointer, want) else {
+        return EINVAL;
+    };
+
+    if fd == 1 || fd == 2 {
+        console::write_bytes(&data);
+        return data.len() as isize;
+    }
+
+    if fd >= FDS.lock().len() {
+        return EBADF;
+    }
+
+    let meta = {
+        let table = FDS.lock();
+        table[fd]
+            .as_ref()
+            .map(|fd| (fd.node.clone(), fd.offset, fd.writable, fd.append))
+    };
+    let Some((node, offset, writable, append)) = meta else {
+        return EBADF;
+    };
+    if !writable {
+        return EBADF;
+    }
+
+    let start = if append { node.lock().size() } else { offset };
+    let written = node.lock().write_at(start, &data);
+    let mut table = FDS.lock();
+    if let Some(slot) = table[fd].as_mut() {
+        slot.offset = start + written;
+    }
+    written as isize
+}
+
+fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let cwd = CWD.lock().clone();
+
+    let create = flags & O_CREAT != 0;
+    let writable = flags & (O_WRITE | O_RDWR) != 0;
+    let truncate = flags & O_TRUNC != 0;
+    let append = flags & O_APPEND != 0;
+
+    let node = match fs.resolve(&cwd, &path) {
+        Ok(node) => node,
+        Err(Error::NotFound) if create => {
+            if fs.create_file(&cwd, &path).is_err() {
+                return ENOENT;
+            }
+            match fs.resolve(&cwd, &path) {
+                Ok(node) => node,
+                Err(_) => return ENOENT,
+            }
+        }
+        Err(error) => return errno(error),
+    };
+
+    let kind = node.lock().kind();
+    if kind == Kind::Dir {
+        if writable || truncate || flags & O_DIRECTORY == 0 && create {
+            return EISDIR;
+        }
+    } else if flags & O_DIRECTORY != 0 {
+        return ENOTDIR;
+    }
+
+    if truncate && writable && kind == Kind::File {
+        node.lock().truncate();
+    }
+
+    let mut table = FDS.lock();
+    for index in 3..table.len() {
+        if table[index].is_none() {
+            table[index] = Some(Fd {
+                node,
+                offset: 0,
+                writable,
+                append,
+            });
+            return index as isize;
+        }
+    }
+
+    ENFILE
+}
+
+fn close(fd: usize) -> isize {
+    if fd < 3 {
+        return EBADF;
+    }
+    let mut table = FDS.lock();
+    if fd >= table.len() || table[fd].is_none() {
+        return EBADF;
+    }
+    table[fd] = None;
+    0
+}
+
+fn lseek(fd: usize, offset: isize, whence: usize) -> isize {
+    if fd < 3 || fd >= FDS.lock().len() {
+        return EBADF;
+    }
+
+    let mut table = FDS.lock();
+    let Some(slot) = table[fd].as_mut() else {
+        return EBADF;
+    };
+
+    let base = match whence {
+        0 => 0,
+        1 => slot.offset as isize,
+        2 => slot.node.lock().size() as isize,
+        _ => return EINVAL,
+    };
+    let target = match base.checked_add(offset) {
+        Some(value) if value >= 0 => value as usize,
+        _ => return EINVAL,
+    };
+    slot.offset = target;
+    target as isize
+}
+
+fn getcwd(pointer: usize, size: usize) -> isize {
+    let cwd = CWD.lock().clone();
+    let bytes = cwd.as_bytes();
+    let needed = bytes.len() + 1;
+    let mut out = vec![0u8; needed];
+    out[..bytes.len()].copy_from_slice(bytes);
+    let count = needed.min(size);
+    if count == 0 || !copy_to_user(pointer, &out[..count]) {
+        return EINVAL;
+    }
+    if count < needed {
+        return ERANGE;
+    }
+    needed as isize
+}
+
+fn chdir(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let cwd = CWD.lock().clone();
+
+    match fs.resolve(&cwd, &path) {
+        Ok(node) => {
+            if node.lock().kind() != Kind::Dir {
+                return ENOTDIR;
+            }
+            let normalized = fs.normalize(&cwd, &path);
+            *CWD.lock() = normalized;
+            0
+        }
+        Err(error) => errno(error),
+    }
+}
+
+fn mkdir(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let cwd = CWD.lock().clone();
+    match fs.mkdir(&cwd, &path) {
+        Ok(()) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn unlink(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let cwd = CWD.lock().clone();
+    match fs.remove(&cwd, &path) {
+        Ok(()) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn uname(pointer: usize) -> isize {
+    let mut out = [0u8; 390];
+    let fields: [&[u8]; 6] = [b"Phronix", b"phronix", b"0.1.0", b"0.1.0", b"x86_64", b""];
+    for (index, field) in fields.iter().enumerate() {
+        let base = index * 65;
+        let count = field.len().min(64);
+        out[base..base + count].copy_from_slice(&field[..count]);
+    }
+    if !copy_to_user(pointer, &out) {
+        return EINVAL;
+    }
+    0
+}
+
+fn date(pointer: usize, size: usize) -> isize {
+    let Some(now) = rtc::now() else {
+        return EINVAL;
+    };
+    let text = alloc::format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}\n",
+        now.year,
+        now.month,
+        now.day,
+        now.hour,
+        now.minute,
+        now.second
+    );
+    let bytes = text.as_bytes();
+    let count = bytes.len().min(size);
+    if !copy_to_user(pointer, &bytes[..count]) {
+        return EINVAL;
+    }
+    count as isize
+}
+
+fn list(pointer: usize, buffer: usize, size: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EINVAL;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let cwd = CWD.lock().clone();
+    let entries = match fs.list(&cwd, &path) {
+        Ok(entries) => entries,
+        Err(error) => return errno(error),
+    };
+
+    let mut out = String::new();
+    for (name, kind) in entries {
+        out.push(if kind == Kind::Dir { 'd' } else { 'f' });
+        out.push(' ');
+        out.push_str(&name);
+        out.push('\n');
+    }
+
+    let bytes = out.as_bytes();
+    let count = bytes.len().min(size);
+    if count > 0 && !copy_to_user(buffer, &bytes[..count]) {
+        return EINVAL;
+    }
+    count as isize
+}
+
+fn errno(error: Error) -> isize {
+    match error {
+        Error::NotFound => ENOENT,
+        Error::NotDir => ENOTDIR,
+        Error::IsDir => EISDIR,
+        Error::Exists => EEXIST,
+        Error::NotEmpty => EACCES,
+        Error::Invalid => EINVAL,
+    }
+}
+
+fn copy_from_user(pointer: usize, count: usize) -> Option<Vec<u8>> {
+    if !mapped(pointer, count) {
+        return None;
+    }
+    let mut out = vec![0u8; count];
+    unsafe {
+        core::ptr::copy_nonoverlapping(pointer as *const u8, out.as_mut_ptr(), count);
+    }
+    Some(out)
+}
+
+fn copy_to_user(pointer: usize, data: &[u8]) -> bool {
+    if !mapped(pointer, data.len()) {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(data.as_ptr(), pointer as *mut u8, data.len());
+    }
+    true
+}
+
+fn user_string(pointer: usize, limit: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    for offset in 0..limit {
+        let address = pointer.checked_add(offset)?;
+        if !mapped(address, 1) {
+            return None;
+        }
+        let byte = unsafe { *(address as *const u8) };
+        if byte == 0 {
+            break;
+        }
+        bytes.push(byte);
+    }
+    let text = core::str::from_utf8(&bytes).ok()?;
+    Some(String::from(text))
+}
+
+fn mapped(address: usize, length: usize) -> bool {
+    if length == 0 {
+        return true;
+    }
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    if address < paging::USER_BASE as usize || end > paging::USER_TOP as usize {
+        return false;
+    }
+
+    let mut page = address & !0xfff;
+    while page < end {
+        if paging::translate(page as u64).is_none() {
+            return false;
+        }
+        page += 4096;
+    }
+    true
+}

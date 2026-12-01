@@ -13,3 +13,15 @@ pub unsafe fn inb(port: u16) -> u8 {
     }
     value
 }
+
+pub unsafe fn outw(port: u16, value: u16) {
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
+    }
+}
+
+pub unsafe fn io_wait() {
+    unsafe {
+        outb(0x80, 0);
+    }
+}

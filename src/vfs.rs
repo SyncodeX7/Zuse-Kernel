@@ -2,10 +2,30 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::sync::SpinLock;
 
 pub type NodeRef = Arc<SpinLock<Node>>;
+
+static ROOT: AtomicPtr<FileSystem> = AtomicPtr::new(null_mut());
+
+pub fn install(fs: &'static FileSystem) {
+    ROOT.store(
+        fs as *const FileSystem as *mut FileSystem,
+        Ordering::Release,
+    );
+}
+
+pub fn get() -> Option<&'static FileSystem> {
+    let pointer = ROOT.load(Ordering::Acquire);
+    if pointer.is_null() {
+        None
+    } else {
+        Some(unsafe { &*pointer })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -38,6 +58,38 @@ impl Node {
             data: data.to_vec(),
             children: BTreeMap::new(),
         }
+    }
+
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn truncate(&mut self) {
+        self.data.clear();
+    }
+
+    pub fn read_at(&self, offset: usize, out: &mut [u8]) -> usize {
+        if offset >= self.data.len() {
+            return 0;
+        }
+        let count = out.len().min(self.data.len() - offset);
+        out[..count].copy_from_slice(&self.data[offset..offset + count]);
+        count
+    }
+
+    pub fn write_at(&mut self, offset: usize, data: &[u8]) -> usize {
+        if data.is_empty() {
+            return 0;
+        }
+        if offset > self.data.len() {
+            self.data.resize(offset, 0);
+        }
+        let end = offset + data.len();
+        if end > self.data.len() {
+            self.data.resize(end, 0);
+        }
+        self.data[offset..end].copy_from_slice(data);
+        data.len()
     }
 }
 

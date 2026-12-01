@@ -1,8 +1,28 @@
 pub mod cpu;
+pub mod gdt;
+pub mod idt;
+pub mod interrupts;
 pub mod io;
+pub mod keyboard;
+pub mod pic;
+pub mod rtc;
 pub mod serial;
+pub mod timer;
 
 use core::arch::asm;
+
+use io::outw;
+
+pub fn init() {
+    gdt::init();
+    idt::init();
+    pic::init();
+    timer::init();
+    keyboard::init();
+    unsafe {
+        asm!("sti");
+    }
+}
 
 pub fn halt() -> ! {
     unsafe {
@@ -13,4 +33,12 @@ pub fn halt() -> ! {
             asm!("hlt");
         }
     }
+}
+
+pub fn shutdown() -> ! {
+    unsafe {
+        outw(0x604, 0x2000);
+        outw(0xb004, 0x2000);
+    }
+    halt()
 }
