@@ -31,6 +31,7 @@ const SYS_UPTIME: usize = 1004;
 const SYS_LIST: usize = 1005;
 const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
+const SYS_PS: usize = 1008;
 
 fn syscall1(number: usize, first: usize) -> isize {
     let result: isize;
@@ -218,6 +219,7 @@ fn run(line: &str) -> bool {
             puts("uname             system name and version\n");
             puts("pid               print the process id\n");
             puts("ppid              print the parent process id\n");
+            puts("ps                list processes\n");
             puts("uptime            time since boot\n");
             puts("sleep <seconds>   wait for a while\n");
             puts("run <path>        run another program\n");
@@ -271,6 +273,13 @@ fn run(line: &str) -> bool {
             puts("ppid ");
             print_uint(syscall1(SYS_GETPPID, 0) as u64);
             puts("\n");
+        }
+        "ps" => {
+            let mut buffer = [0u8; 1024];
+            let count = syscall2(SYS_PS, buffer.as_mut_ptr() as usize, buffer.len());
+            if count > 0 {
+                write(1, &buffer[..count as usize]);
+            }
         }
         "sleep" => {
             let seconds = parts.next().unwrap_or("1").parse::<u64>().unwrap_or(1);

@@ -35,6 +35,7 @@ const SYS_UPTIME: usize = 1004;
 const SYS_LIST: usize = 1005;
 const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
+const SYS_PS: usize = 1008;
 
 const O_WRITE: usize = 1;
 const O_RDWR: usize = 2;
@@ -144,6 +145,7 @@ pub fn handle(registers: &mut Registers) -> u64 {
             timer::sleep_ms(registers.rdi);
             0
         }
+        SYS_PS => ps(registers.rdi as usize, registers.rsi as usize),
         _ => -38,
     };
 
@@ -463,6 +465,16 @@ fn list(pointer: usize, buffer: usize, size: usize) -> isize {
     let bytes = out.as_bytes();
     let count = bytes.len().min(size);
     if count > 0 && !copy_to_user(buffer, &bytes[..count]) {
+        return EINVAL;
+    }
+    count as isize
+}
+
+fn ps(pointer: usize, size: usize) -> isize {
+    let text = process::listing();
+    let bytes = text.as_bytes();
+    let count = bytes.len().min(size);
+    if count > 0 && !copy_to_user(pointer, &bytes[..count]) {
         return EINVAL;
     }
     count as isize

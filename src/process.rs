@@ -1,4 +1,5 @@
 use alloc::alloc::{Layout, alloc_zeroed};
+use alloc::string::String;
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
@@ -25,6 +26,17 @@ enum State {
     Running,
     Blocked,
     Zombie,
+}
+
+impl State {
+    fn label(self) -> &'static str {
+        match self {
+            State::Ready => "ready",
+            State::Running => "running",
+            State::Blocked => "blocked",
+            State::Zombie => "zombie",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -120,6 +132,20 @@ pub fn parent_pid() -> i32 {
         .find(|process| process.pid == pid)
         .map(|process| process.parent)
         .unwrap_or(0)
+}
+
+pub fn listing() -> String {
+    let table = PROCESSES.lock();
+    let mut out = String::from("pid ppid state\n");
+    for process in table.iter().flatten() {
+        out.push_str(&alloc::format!(
+            "{} {} {}\n",
+            process.pid,
+            process.parent,
+            process.state.label()
+        ));
+    }
+    out
 }
 
 pub fn run_path(path: &str) -> Result<i32, ()> {

@@ -69,6 +69,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             println!("sleep <seconds>   wait for a while");
             println!("init              run the user space init");
             println!("run <path>        run a user program");
+            println!("ps                list processes");
             println!("pwd               print the working directory");
             println!("ls [path]         list a directory");
             println!("cd [path]         change directory");
@@ -106,6 +107,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             }
         }
         "mem" => mem::report(),
+        "ps" => print!("{}", crate::process::listing()),
         "uptime" => {
             let total = timer::uptime_ms() / 1000;
             let hours = total / 3600;
