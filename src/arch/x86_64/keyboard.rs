@@ -154,7 +154,7 @@ pub fn init() {
     }
 }
 
-pub fn poll() -> Option<u8> {
+pub fn service() {
     for _ in 0..8 {
         let status = unsafe { inb(0x64) };
         if status & 1 == 0 {
@@ -163,6 +163,10 @@ pub fn poll() -> Option<u8> {
         let code = unsafe { inb(0x60) };
         handle(code);
     }
+}
+
+pub fn poll() -> Option<u8> {
+    service();
     pop()
 }
 

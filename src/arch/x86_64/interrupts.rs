@@ -40,9 +40,7 @@ pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) -> u64 {
     if vector >= 32 {
         match vector {
             32 => timer::tick(),
-            33 => {
-                let _ = keyboard::poll();
-            }
+            33 => keyboard::service(),
             _ => {}
         }
         pic::eoi(vector);
