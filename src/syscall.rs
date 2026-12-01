@@ -72,8 +72,27 @@ pub fn init() {
     }
 }
 
-pub fn handle(registers: &mut Registers) {
+pub fn handle(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
+
+    if number == SYS_EXIT {
+        return process::exit_current(registers.rdi as i32);
+    }
+
+    if number == SYS_SPAWN {
+        let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
+            registers.rax = EINVAL as u64;
+            return 0;
+        };
+        return match process::spawn_path(&path) {
+            Ok(pid) => process::wait_for_child(registers, pid),
+            Err(()) => {
+                registers.rax = ENOEXEC as u64;
+                0
+            }
+        };
+    }
+
     let result = match number {
         SYS_READ => read(
             registers.rdi as usize,
@@ -97,16 +116,13 @@ pub fn handle(registers: &mut Registers) {
             registers.rdx as usize,
         ),
         SYS_GETPID => process::current_pid() as isize,
-        SYS_EXIT => {
-            process::exit_to_kernel(registers.rdi as i32);
-        }
         SYS_UNAME => uname(registers.rdi as usize),
         SYS_GETCWD => getcwd(registers.rdi as usize, registers.rsi as usize),
         SYS_CHDIR => chdir(registers.rdi as usize),
         SYS_MKDIR => mkdir(registers.rdi as usize),
         SYS_UNLINK => unlink(registers.rdi as usize),
         SYS_GETUID => 0,
-        SYS_GETPPID => 0,
+        SYS_GETPPID => process::parent_pid() as isize,
         SYS_DATE => date(registers.rdi as usize, registers.rsi as usize),
         SYS_CLEAR => {
             console::clear();
@@ -124,7 +140,6 @@ pub fn handle(registers: &mut Registers) {
             registers.rsi as usize,
             registers.rdx as usize,
         ),
-        SYS_SPAWN => spawn(registers.rdi as usize),
         SYS_SLEEP => {
             timer::sleep_ms(registers.rdi);
             0
@@ -133,6 +148,7 @@ pub fn handle(registers: &mut Registers) {
     };
 
     registers.rax = result as u64;
+    0
 }
 
 fn read(fd: usize, pointer: usize, count: usize) -> isize {
@@ -450,16 +466,6 @@ fn list(pointer: usize, buffer: usize, size: usize) -> isize {
         return EINVAL;
     }
     count as isize
-}
-
-fn spawn(pointer: usize) -> isize {
-    let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
-    };
-    match process::run_path(&path) {
-        Ok(code) => code as isize,
-        Err(()) => ENOEXEC,
-    }
 }
 
 fn errno(error: Error) -> isize {

@@ -22,6 +22,7 @@ const SYS_GETCWD: usize = 79;
 const SYS_CHDIR: usize = 80;
 const SYS_MKDIR: usize = 83;
 const SYS_UNLINK: usize = 87;
+const SYS_GETPPID: usize = 110;
 const SYS_DATE: usize = 1000;
 const SYS_CLEAR: usize = 1001;
 const SYS_REBOOT: usize = 1002;
@@ -216,6 +217,7 @@ fn run(line: &str) -> bool {
             puts("echo <text>       print text back\n");
             puts("uname             system name and version\n");
             puts("pid               print the process id\n");
+            puts("ppid              print the parent process id\n");
             puts("uptime            time since boot\n");
             puts("sleep <seconds>   wait for a while\n");
             puts("run <path>        run another program\n");
@@ -263,6 +265,11 @@ fn run(line: &str) -> bool {
         "pid" => {
             puts("pid ");
             print_uint(syscall1(SYS_GETPID, 0) as u64);
+            puts("\n");
+        }
+        "ppid" => {
+            puts("ppid ");
+            print_uint(syscall1(SYS_GETPPID, 0) as u64);
             puts("\n");
         }
         "sleep" => {

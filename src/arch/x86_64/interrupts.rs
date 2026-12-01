@@ -29,13 +29,12 @@ pub struct Registers {
 }
 
 #[unsafe(no_mangle)]
-pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) {
+pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) -> u64 {
     let registers = unsafe { &mut *registers };
     let vector = registers.vector as usize;
 
     if vector == 0x80 {
-        crate::syscall::handle(registers);
-        return;
+        return crate::syscall::handle(registers);
     }
 
     if vector >= 32 {
@@ -47,7 +46,10 @@ pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) {
             _ => {}
         }
         pic::eoi(vector);
-        return;
+        if vector == 32 {
+            return crate::process::preempt(registers);
+        }
+        return 0;
     }
 
     println!();
@@ -161,6 +163,10 @@ core::arch::global_asm!(
         and rsp, -16
         mov rdi, r12
         call isr_dispatch
+        test rax, rax
+        jz 1f
+        mov r12, rax
+    1:
         mov rsp, r12
         pop r15
         pop r14

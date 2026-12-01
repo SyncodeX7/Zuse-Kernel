@@ -24,6 +24,12 @@ pub fn init() {
     }
 }
 
+pub fn disable_interrupts() {
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
+}
+
 pub fn halt() -> ! {
     unsafe {
         asm!("cli");

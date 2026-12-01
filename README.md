@@ -16,12 +16,14 @@ Phronix boots as a UEFI application, takes over the machine, sets up its own pag
 - an in-memory filesystem with directories and files
 - an ELF64 loader and ring-3 user programs
 - a syscall interface for files, the console, time, processes, and exit
-- separate address spaces and kernel stacks for nested programs
+- a process table with parent/child links and remembered exit codes
+- separate address spaces and kernel stacks for every process
+- a round-robin scheduler driven by the timer interrupt
 - a user shell with common file and system commands
 - running programs from the filesystem, with their exit status returned to the parent
 - a small `/bin/hello` program used to exercise spawning
 
-Processes only run one at a time for now: `spawn` waits for the child to exit. There is no scheduler yet, and the filesystem lives entirely in memory. Those are the next pieces.
+Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
 
 ## building
 
@@ -90,7 +92,7 @@ src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc
 src/mem/               heap, frame allocator, memory map, page tables
 src/console/           native framebuffer and console switching
 src/elf.rs             ELF64 loader
-src/process.rs         user address spaces and the ring-3 entry path
+src/process.rs         process table, scheduler, and the ring-3 entry path
 src/syscall.rs         int 0x80 dispatch
 src/vfs.rs             in-memory filesystem
 src/shell.rs           the in-kernel recovery shell

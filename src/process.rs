@@ -1,71 +1,139 @@
+use alloc::alloc::{Layout, alloc_zeroed};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
+use crate::arch::x86_64::disable_interrupts;
 use crate::arch::x86_64::gdt;
+use crate::arch::x86_64::interrupts::Registers;
 use crate::elf;
 use crate::mem::{frames, paging};
+use crate::sync::SpinLock;
 use crate::vfs;
 
 const STACK_TOP: u64 = paging::USER_BASE + 0x0080_0000;
 const STACK_SIZE: u64 = 64 * 1024;
+const KERNEL_STACK_SIZE: usize = 16384;
+const MAX_PROCESSES: usize = 16;
+const FRAME_WORDS: u64 = 22;
+const CS_USER: u64 = 0x23;
+const SS_USER: u64 = 0x1b;
+const RFLAGS_USER: u64 = 0x202;
 
-static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
-static RETURN_ROOT: AtomicU64 = AtomicU64::new(0);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Ready,
+    Running,
+    Blocked,
+    Zombie,
+}
+
+#[derive(Clone, Copy)]
+struct Process {
+    pid: i32,
+    parent: i32,
+    root: u64,
+    stack_top: u64,
+    context: u64,
+    state: State,
+    exit_code: i32,
+    waiting: Option<i32>,
+}
+
+static PROCESSES: SpinLock<[Option<Process>; MAX_PROCESSES]> = SpinLock::new([None; MAX_PROCESSES]);
+static CURRENT: AtomicI32 = AtomicI32::new(0);
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
-static CURRENT_PID: AtomicI32 = AtomicI32::new(0);
+static MAIN_PID: AtomicI32 = AtomicI32::new(0);
+static MAIN_CODE: AtomicI32 = AtomicI32::new(0);
+static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+static KERNEL_STACK_TOP: AtomicU64 = AtomicU64::new(0);
 
 global_asm!(
     r#"
     .section .text
-    .global phronix_enter_user
-    phronix_enter_user:
+    .global phronix_start_scheduler
+    phronix_start_scheduler:
         push rbx
         push rbp
         push r12
         push r13
         push r14
         push r15
-        mov [rip + phronix_saved_rsp], rsp
-        push 0x1b
-        push rsi
-        push 0x202
-        push 0x23
-        push rdi
+        mov [rip + phronix_sched_rsp], rsp
+        lea rax, [rip + phronix_sched_resume]
+        mov [rip + phronix_sched_rip], rax
+        mov rsp, rdi
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rbp
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rbx
+        pop rax
+        add rsp, 16
         iretq
+
+    phronix_sched_resume:
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop rbp
+        pop rbx
+        ret
 
     .section .bss
     .align 8
-    phronix_saved_rsp:
+    phronix_sched_rsp:
+        .quad 0
+    phronix_sched_rip:
         .quad 0
     "#
 );
 
 unsafe extern "sysv64" {
-    fn phronix_enter_user(entry: u64, stack: u64);
+    fn phronix_start_scheduler(context: u64);
 }
 
 unsafe extern "C" {
-    static mut phronix_saved_rsp: u64;
+    static phronix_sched_rsp: u64;
+    static phronix_sched_rip: u64;
 }
 
 pub fn current_pid() -> i32 {
-    CURRENT_PID.load(Ordering::Acquire)
+    CURRENT.load(Ordering::Acquire)
+}
+
+pub fn parent_pid() -> i32 {
+    let pid = current_pid();
+    let table = PROCESSES.lock();
+    table
+        .iter()
+        .flatten()
+        .find(|process| process.pid == pid)
+        .map(|process| process.parent)
+        .unwrap_or(0)
 }
 
 pub fn run_path(path: &str) -> Result<i32, ()> {
-    let fs = vfs::get().ok_or(())?;
-    let image = fs.read("/", path).map_err(|_| ())?;
-    run(&image)
+    let pid = spawn_path(path)?;
+    start(pid)
 }
 
-pub fn run(image: &[u8]) -> Result<i32, ()> {
-    let parent_root = paging::current_root();
-    let parent_rsp = unsafe { phronix_saved_rsp };
-    let parent_return = RETURN_ROOT.load(Ordering::Acquire);
-    let parent_code = EXIT_CODE.load(Ordering::Acquire);
-    let parent_pid = CURRENT_PID.load(Ordering::Acquire);
-    let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
+pub fn spawn_path(path: &str) -> Result<i32, ()> {
+    let fs = vfs::get().ok_or(())?;
+    let image = fs.read("/", path).map_err(|_| ())?;
+    create(&image, current_pid())
+}
 
+fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
     let root = paging::new_space().ok_or(())?;
     let entry = elf::load(image, root).ok_or(())?;
 
@@ -79,46 +147,300 @@ pub fn run(image: &[u8]) -> Result<i32, ()> {
         page += 4096;
     }
 
-    let (depth, parent_stack) = gdt::acquire_kernel_stack().ok_or(())?;
-    EXIT_CODE.store(0, Ordering::Release);
-    RETURN_ROOT.store(parent_root, Ordering::Release);
-    CURRENT_PID.store(pid, Ordering::Release);
-    paging::activate(root);
-    unsafe {
-        phronix_enter_user(entry, STACK_TOP - 16);
-    }
+    let stack_top = alloc_kernel_stack().ok_or(())?;
+    let context = prepare_frame(stack_top, entry, STACK_TOP - 16);
+    let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
 
-    gdt::release_kernel_stack(depth, parent_stack);
-    paging::activate(parent_root);
-    let code = EXIT_CODE.load(Ordering::Acquire);
-    EXIT_CODE.store(parent_code, Ordering::Release);
-    RETURN_ROOT.store(parent_return, Ordering::Release);
-    CURRENT_PID.store(parent_pid, Ordering::Release);
-    unsafe {
-        phronix_saved_rsp = parent_rsp;
-    }
-    Ok(code)
+    let process = Process {
+        pid,
+        parent,
+        root,
+        stack_top,
+        context,
+        state: State::Ready,
+        exit_code: 0,
+        waiting: None,
+    };
+
+    let mut table = PROCESSES.lock();
+    let Some(slot) = table.iter().position(|slot| slot.is_none()) else {
+        return Err(());
+    };
+    table[slot] = Some(process);
+    Ok(pid)
 }
 
-pub fn exit_to_kernel(code: i32) -> ! {
-    EXIT_CODE.store(code, Ordering::Release);
-    let root = RETURN_ROOT.load(Ordering::Acquire);
-    if root != 0 {
-        paging::activate(root);
+fn alloc_kernel_stack() -> Option<u64> {
+    let layout = Layout::from_size_align(KERNEL_STACK_SIZE, 16).ok()?;
+    let pointer = unsafe { alloc_zeroed(layout) };
+    if pointer.is_null() {
+        None
+    } else {
+        Some(pointer as u64 + KERNEL_STACK_SIZE as u64)
+    }
+}
+
+fn prepare_frame(stack_top: u64, entry: u64, user_stack: u64) -> u64 {
+    let frame = stack_top - FRAME_WORDS * 8;
+    let words = frame as *mut u64;
+    unsafe {
+        for index in 0..FRAME_WORDS as usize {
+            *words.add(index) = 0;
+        }
+        *words.add(17) = entry;
+        *words.add(18) = CS_USER;
+        *words.add(19) = RFLAGS_USER;
+        *words.add(20) = user_stack;
+        *words.add(21) = SS_USER;
+    }
+    frame
+}
+
+fn start(pid: i32) -> Result<i32, ()> {
+    let (root, stack_top, context) = {
+        let mut table = PROCESSES.lock();
+        let Some(process) = table
+            .iter_mut()
+            .flatten()
+            .find(|process| process.pid == pid)
+        else {
+            return Err(());
+        };
+        process.state = State::Running;
+        (process.root, process.stack_top, process.context)
+    };
+
+    KERNEL_ROOT.store(paging::current_root(), Ordering::Release);
+    KERNEL_STACK_TOP.store(gdt::current_kernel_stack(), Ordering::Release);
+    MAIN_PID.store(pid, Ordering::Release);
+    MAIN_CODE.store(0, Ordering::Release);
+    CURRENT.store(pid, Ordering::Release);
+    gdt::set_kernel_stack(stack_top);
+    paging::activate(root);
+
+    disable_interrupts();
+    unsafe {
+        phronix_start_scheduler(context);
     }
 
-    let stack = unsafe { phronix_saved_rsp };
+    Ok(MAIN_CODE.load(Ordering::Acquire))
+}
+
+pub fn exit_current(code: i32) -> u64 {
+    disable_interrupts();
+    let pid = CURRENT.load(Ordering::Acquire);
+    let mut table = PROCESSES.lock();
+
+    let Some(index) = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+    else {
+        drop(table);
+        return_to_kernel();
+    };
+
+    if pid == MAIN_PID.load(Ordering::Acquire) {
+        drop(table);
+        MAIN_CODE.store(code, Ordering::Release);
+        return_to_kernel();
+    }
+
+    {
+        let process = table[index].as_mut().unwrap();
+        process.state = State::Zombie;
+        process.exit_code = code;
+        process.context = 0;
+    }
+
+    let parent = table[index].as_ref().unwrap().parent;
+
+    if let Some(parent_index) = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.pid == parent))
+    {
+        let waiting = {
+            let process = table[parent_index].as_ref().unwrap();
+            process.state == State::Blocked
+                && matches!(process.waiting, Some(target) if target == pid || target < 0)
+        };
+        if waiting {
+            let context = {
+                let process = table[parent_index].as_mut().unwrap();
+                process.state = State::Ready;
+                process.waiting = None;
+                process.context
+            };
+            if context != 0 {
+                let registers = context as *mut Registers;
+                unsafe {
+                    (*registers).rax = code as u64;
+                }
+            }
+            table[index] = None;
+        }
+    }
+
+    let next = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.state == State::Ready));
+
+    let Some(next) = next else {
+        drop(table);
+        return_to_kernel();
+    };
+
+    let (next_pid, root, stack_top, context) = {
+        let process = table[next].as_mut().unwrap();
+        process.state = State::Running;
+        (
+            process.pid,
+            process.root,
+            process.stack_top,
+            process.context,
+        )
+    };
+    drop(table);
+
+    CURRENT.store(next_pid, Ordering::Release);
+    gdt::set_kernel_stack(stack_top);
+    paging::activate(root);
+    context
+}
+
+pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
+    disable_interrupts();
+    let pid = CURRENT.load(Ordering::Acquire);
+    let mut table = PROCESSES.lock();
+
+    if let Some(index) = table.iter().position(|slot| {
+        matches!(slot, Some(process)
+            if process.parent == pid
+                && process.state == State::Zombie
+                && (child < 0 || process.pid == child))
+    }) {
+        let code = {
+            let process = table[index].as_ref().unwrap();
+            process.exit_code
+        };
+        table[index] = None;
+        unsafe {
+            (*registers).rax = code as u64;
+        }
+        return 0;
+    }
+
+    let Some(index) = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+    else {
+        drop(table);
+        return 0;
+    };
+
+    {
+        let process = table[index].as_mut().unwrap();
+        process.state = State::Blocked;
+        process.context = registers as u64;
+        process.waiting = Some(child);
+    }
+
+    let next = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.state == State::Ready));
+
+    let Some(next) = next else {
+        let process = table[index].as_mut().unwrap();
+        process.state = State::Running;
+        process.waiting = None;
+        return 0;
+    };
+
+    let (next_pid, root, stack_top, context) = {
+        let process = table[next].as_mut().unwrap();
+        process.state = State::Running;
+        (
+            process.pid,
+            process.root,
+            process.stack_top,
+            process.context,
+        )
+    };
+    drop(table);
+
+    CURRENT.store(next_pid, Ordering::Release);
+    gdt::set_kernel_stack(stack_top);
+    paging::activate(root);
+    context
+}
+
+pub fn preempt(registers: &Registers) -> u64 {
+    if registers.cs & 3 != 3 {
+        return 0;
+    }
+
+    disable_interrupts();
+    let pid = CURRENT.load(Ordering::Acquire);
+    let mut table = PROCESSES.lock();
+
+    let Some(index) = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+    else {
+        return 0;
+    };
+
+    let next = table.iter().position(
+        |slot| matches!(slot, Some(process) if process.state == State::Ready && process.pid != pid),
+    );
+    let Some(next) = next else {
+        return 0;
+    };
+
+    {
+        let process = table[index].as_mut().unwrap();
+        process.context = registers as *const Registers as u64;
+        process.state = State::Ready;
+    }
+
+    let (next_pid, root, stack_top, context) = {
+        let process = table[next].as_mut().unwrap();
+        process.state = State::Running;
+        (
+            process.pid,
+            process.root,
+            process.stack_top,
+            process.context,
+        )
+    };
+    drop(table);
+
+    CURRENT.store(next_pid, Ordering::Release);
+    gdt::set_kernel_stack(stack_top);
+    paging::activate(root);
+    context
+}
+
+fn return_to_kernel() -> ! {
+    {
+        let mut table = PROCESSES.lock();
+        for slot in table.iter_mut() {
+            *slot = None;
+        }
+    }
+    CURRENT.store(0, Ordering::Release);
+    MAIN_PID.store(0, Ordering::Release);
+    gdt::set_kernel_stack(KERNEL_STACK_TOP.load(Ordering::Acquire));
+    paging::activate(KERNEL_ROOT.load(Ordering::Acquire));
+
+    let stack = unsafe { phronix_sched_rsp };
+    let resume = unsafe { phronix_sched_rip };
     unsafe {
         asm!(
             "mov rsp, {stack}",
-            "pop r15",
-            "pop r14",
-            "pop r13",
-            "pop r12",
-            "pop rbp",
-            "pop rbx",
-            "ret",
+            "sti",
+            "jmp {resume}",
             stack = in(reg) stack,
+            resume = in(reg) resume,
             options(noreturn)
         );
     }

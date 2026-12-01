@@ -37,19 +37,13 @@ struct Pointer {
 }
 
 const STACK_SIZE: usize = 16384;
-const STACK_COUNT: usize = 4;
 
 #[repr(align(16))]
 struct Stack([u8; STACK_SIZE]);
 
-#[repr(align(16))]
-struct Stacks([u8; STACK_SIZE * STACK_COUNT]);
-
 static mut GDT: [u64; 7] = [0; 7];
 static mut TSS: Tss = Tss::zero();
 static mut KERNEL_STACK: Stack = Stack([0; STACK_SIZE]);
-static mut USER_STACKS: Stacks = Stacks([0; STACK_SIZE * STACK_COUNT]);
-static mut STACK_DEPTH: usize = 0;
 
 pub fn init() {
     unsafe {
@@ -103,28 +97,16 @@ pub fn init() {
     }
 }
 
-pub fn acquire_kernel_stack() -> Option<(usize, u64)> {
+pub fn set_kernel_stack(top: u64) {
     unsafe {
-        let index = STACK_DEPTH;
-        if index >= STACK_COUNT {
-            return None;
-        }
-        STACK_DEPTH = index + 1;
-
-        let base = core::ptr::addr_of_mut!(USER_STACKS.0) as *mut u8;
-        let top = base.add((index + 1) * STACK_SIZE) as u64;
-
         let tss = &raw mut TSS;
-        let previous = (*tss).rsp0;
         (*tss).rsp0 = top;
-        Some((index, previous))
     }
 }
 
-pub fn release_kernel_stack(index: usize, previous: u64) {
+pub fn current_kernel_stack() -> u64 {
     unsafe {
-        let tss = &raw mut TSS;
-        (*tss).rsp0 = previous;
-        STACK_DEPTH = index;
+        let tss = &raw const TSS;
+        (*tss).rsp0
     }
 }

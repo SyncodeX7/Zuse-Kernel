@@ -10,7 +10,7 @@ rm -f "${LOG}"
 
 (
     sleep 8
-    printf 'uname\nls /\ncat /readme\nrun /bin/hello\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
+    printf 'uname\npid\nppid\nls /\ncat /readme\nrun /bin/hello\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
 ) | timeout 35 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
@@ -52,6 +52,12 @@ fi
 
 if ! grep -q "exit status 7" "${LOG}"; then
     echo "the spawned program did not return its status" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "ppid 0" "${LOG}"; then
+    echo "process ids do not point at the right parent" >&2
     tail -20 "${LOG}" >&2
     exit 1
 fi
