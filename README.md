@@ -27,6 +27,7 @@ Phronix boots as a UEFI application, takes over the machine, sets up its own pag
 - a guard page below every user stack
 - SMEP and SMAP when the cpu supports them, with explicit user-copy windows
 - a faulting user process dies alone instead of taking the kernel down
+- per-process page tables without the kernel direct map, entered through a small shared trampoline
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
 
@@ -50,10 +51,18 @@ A kernel that does not match is never started. `make test` covers this by
 patching one byte onto the kernel on the ESP and checking that the loader
 refuses it.
 
-That still leaves the loader itself and the firmware below it trusted, so
-the next steps are a smaller kernel attack surface (a per-process address space
-without the direct map, kernel text and rodata read-only) rather than calling
-the chain done.
+That still leaves the loader itself and the firmware below it trusted. Inside
+the kernel, a user address space no longer carries the direct map: the only
+kernel pages it can address are the entry trampoline, the GDT, the TSS, and the
+IDT, all supervisor-only. The trampoline code page is read-only and executable,
+its data page is neither. An interrupt taken in ring 3 switches to the kernel
+page tables before it touches a kernel stack, and the return path swaps back
+through the same page. The kernel root mirrors the active user pml4 entry so
+syscalls can still read and write user memory through the usual checked copies.
+
+The next step is the same treatment for the kernel image itself, so text and
+rodata are read-only in the kernel view rather than sitting in the writable
+direct map.
 
 
 ## building

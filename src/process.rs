@@ -4,8 +4,8 @@ use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::arch::x86_64::disable_interrupts;
-use crate::arch::x86_64::gdt;
 use crate::arch::x86_64::interrupts::Registers;
+use crate::arch::x86_64::trampoline;
 use crate::elf;
 use crate::mem::{frames, paging};
 use crate::sync::SpinLock;
@@ -79,7 +79,6 @@ static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static MAIN_PID: AtomicI32 = AtomicI32::new(0);
 static MAIN_CODE: AtomicI32 = AtomicI32::new(0);
 static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
-static KERNEL_STACK_TOP: AtomicU64 = AtomicU64::new(0);
 
 global_asm!(
     r#"
@@ -112,7 +111,7 @@ global_asm!(
         pop rbx
         pop rax
         add rsp, 16
-        iretq
+        jmp trampoline_leave_frame
 
     phronix_sched_resume:
         pop r15
@@ -252,7 +251,7 @@ pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
         process.root = root;
     }
 
-    paging::activate(root);
+    paging::switch_user(root);
     Ok((entry, STACK_TOP - 16))
 }
 
@@ -297,12 +296,11 @@ fn start(pid: i32) -> Result<i32, ()> {
     };
 
     KERNEL_ROOT.store(paging::current_root(), Ordering::Release);
-    KERNEL_STACK_TOP.store(gdt::current_kernel_stack(), Ordering::Release);
     MAIN_PID.store(pid, Ordering::Release);
     MAIN_CODE.store(0, Ordering::Release);
     CURRENT.store(pid, Ordering::Release);
-    gdt::set_kernel_stack(stack_top);
-    paging::activate(root);
+    trampoline::set_kernel_rsp(stack_top);
+    paging::switch_user(root);
 
     disable_interrupts();
     unsafe {
@@ -388,8 +386,8 @@ pub fn exit_current(code: i32) -> u64 {
     drop(table);
 
     CURRENT.store(next_pid, Ordering::Release);
-    gdt::set_kernel_stack(stack_top);
-    paging::activate(root);
+    trampoline::set_kernel_rsp(stack_top);
+    paging::switch_user(root);
     context
 }
 
@@ -454,8 +452,8 @@ pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
     drop(table);
 
     CURRENT.store(next_pid, Ordering::Release);
-    gdt::set_kernel_stack(stack_top);
-    paging::activate(root);
+    trampoline::set_kernel_rsp(stack_top);
+    paging::switch_user(root);
     context
 }
 
@@ -501,8 +499,8 @@ pub fn preempt(registers: &Registers) -> u64 {
     drop(table);
 
     CURRENT.store(next_pid, Ordering::Release);
-    gdt::set_kernel_stack(stack_top);
-    paging::activate(root);
+    trampoline::set_kernel_rsp(stack_top);
+    paging::switch_user(root);
     context
 }
 
@@ -522,7 +520,6 @@ fn return_to_kernel() -> ! {
     }
     CURRENT.store(0, Ordering::Release);
     MAIN_PID.store(0, Ordering::Release);
-    gdt::set_kernel_stack(KERNEL_STACK_TOP.load(Ordering::Acquire));
     paging::activate(KERNEL_ROOT.load(Ordering::Acquire));
 
     let stack = unsafe { phronix_sched_rsp };

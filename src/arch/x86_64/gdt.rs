@@ -36,20 +36,13 @@ struct Pointer {
     base: u64,
 }
 
-const STACK_SIZE: usize = 16384;
-
-#[repr(align(16))]
-struct Stack([u8; STACK_SIZE]);
-
 static mut GDT: [u64; 7] = [0; 7];
 static mut TSS: Tss = Tss::zero();
-static mut KERNEL_STACK: Stack = Stack([0; STACK_SIZE]);
 
 pub fn init() {
     unsafe {
         let tss = &raw mut TSS;
-        let stack = (&raw mut KERNEL_STACK.0) as *mut u8;
-        (*tss).rsp0 = stack.add(16384) as u64;
+        (*tss).rsp0 = 0;
         (*tss).iomap_base = size_of::<Tss>() as u16;
 
         let base = tss as u64;
@@ -104,9 +97,18 @@ pub fn set_kernel_stack(top: u64) {
     }
 }
 
-pub fn current_kernel_stack() -> u64 {
-    unsafe {
-        let tss = &raw const TSS;
-        (*tss).rsp0
-    }
+pub fn map_into(root: u64) -> bool {
+    let gdt = core::ptr::addr_of!(GDT) as u64;
+    let tss = core::ptr::addr_of!(TSS) as u64;
+    crate::mem::paging::map_supervisor_range(
+        root,
+        gdt,
+        gdt + size_of::<[u64; 7]>() as u64,
+        false,
+    ) && crate::mem::paging::map_supervisor_range(
+        root,
+        tss,
+        tss + size_of::<Tss>() as u64,
+        false,
+    )
 }

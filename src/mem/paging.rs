@@ -25,6 +25,7 @@ static CURRENT: AtomicU64 = AtomicU64::new(0);
 
 pub const USER_BASE: u64 = 0x0000_4000_0000_0000;
 pub const USER_TOP: u64 = USER_BASE + 0x0100_0000;
+const USER_INDEX: usize = (USER_BASE >> 39) as usize & 0x1ff;
 
 pub fn direct_gib() -> u64 {
     DIRECT_GIB
@@ -40,10 +41,51 @@ pub fn new_space() -> Option<u64> {
         return None;
     }
     let root = frames::alloc_frame()?;
-    unsafe {
-        *entry(root, 0) = *entry(kernel, 0);
+    if !crate::arch::x86_64::map_entry_pages(root) {
+        return None;
+    }
+    if !isolated(root) {
+        return None;
     }
     Some(root)
+}
+
+fn isolated(root: u64) -> bool {
+    translate_in(root, 0).is_none()
+}
+
+pub fn map_supervisor_range(root: u64, start: u64, end: u64, executable: bool) -> bool {
+    let mut page = start & !(PAGE - 1);
+    let end = (end + PAGE - 1) & !(PAGE - 1);
+    while page < end {
+        let flags = if executable {
+            PRESENT
+        } else {
+            PRESENT | WRITE | NO_EXECUTE
+        };
+        if !map_page_in(root, page, page, flags) {
+            return false;
+        }
+        page += PAGE;
+    }
+    true
+}
+
+pub fn switch_user(root: u64) -> bool {
+    if root == 0 {
+        return false;
+    }
+    let kernel = KERNEL.load(Ordering::Acquire);
+    if kernel == 0 {
+        return false;
+    }
+    unsafe {
+        *entry(kernel, USER_INDEX) = *entry(root, USER_INDEX);
+        asm!("mov cr3, {}", in(reg) kernel, options(nostack, preserves_flags));
+    }
+    CURRENT.store(root, Ordering::Release);
+    crate::arch::x86_64::trampoline::set_user_cr3(root);
+    true
 }
 
 pub fn activate(root: u64) {
@@ -90,6 +132,7 @@ pub fn init() -> bool {
         *entry(pml4, 0) = pdpt | PRESENT | WRITE;
     }
     KERNEL.store(pml4, Ordering::Release);
+    crate::arch::x86_64::trampoline::set_kernel_cr3(pml4);
     activate(pml4);
     selftest()
 }

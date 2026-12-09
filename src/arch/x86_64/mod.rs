@@ -8,6 +8,7 @@ pub mod pic;
 pub mod rtc;
 pub mod serial;
 pub mod timer;
+pub mod trampoline;
 
 use core::arch::asm;
 
@@ -15,6 +16,7 @@ use io::outw;
 
 pub fn init() {
     gdt::init();
+    trampoline::init();
     idt::init();
     pic::init();
     timer::init();
@@ -22,6 +24,10 @@ pub fn init() {
     unsafe {
         asm!("sti");
     }
+}
+
+pub fn map_entry_pages(root: u64) -> bool {
+    gdt::map_into(root) && idt::map_into(root) && trampoline::map_into(root)
 }
 
 pub fn disable_interrupts() {

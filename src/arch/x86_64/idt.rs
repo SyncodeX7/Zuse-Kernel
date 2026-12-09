@@ -47,10 +47,10 @@ static mut IDT: [Entry; 256] = [Entry::zero(); 256];
 pub fn init() {
     unsafe {
         let table = &raw mut IDT as *mut Entry;
-        for (vector, handler) in isr_stub_table.iter().enumerate() {
+        for (vector, handler) in trampoline_stub_table.iter().enumerate() {
             (*table.add(vector)).set(*handler, 0x08, 0x8e);
         }
-        (*table.add(0x80)).set(isr_syscall as *const () as usize as u64, 0x08, 0xef);
+        (*table.add(0x80)).set(trampoline_syscall as *const () as u64, 0x08, 0xef);
 
         let pointer = Pointer {
             limit: (size_of::<[Entry; 256]>() - 1) as u16,
@@ -61,6 +61,12 @@ pub fn init() {
 }
 
 unsafe extern "C" {
-    static isr_stub_table: [u64; 48];
-    fn isr_syscall();
+    static trampoline_stub_table: [u64; 48];
+    fn trampoline_syscall();
+}
+
+pub fn map_into(root: u64) -> bool {
+    let start = core::ptr::addr_of!(IDT) as u64;
+    let end = start + core::mem::size_of::<[Entry; 256]>() as u64;
+    crate::mem::paging::map_supervisor_range(root, start, end, false)
 }
