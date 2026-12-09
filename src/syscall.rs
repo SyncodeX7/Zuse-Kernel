@@ -8,8 +8,7 @@ use crate::arch::x86_64::{rtc, timer};
 use crate::console;
 use crate::mem::paging;
 use crate::process;
-use crate::sync::SpinLock;
-use crate::vfs::{self, Error, Kind, NodeRef};
+use crate::vfs::{self, Error, Kind};
 
 const MAX_IO: usize = 64 * 1024;
 const MAX_PATH: usize = 512;
@@ -57,24 +56,6 @@ const EISDIR: isize = -21;
 const EINVAL: isize = -22;
 const ENFILE: isize = -23;
 const ERANGE: isize = -34;
-
-struct Fd {
-    node: NodeRef,
-    offset: usize,
-    writable: bool,
-    append: bool,
-}
-
-static FDS: SpinLock<[Option<Fd>; 32]> = SpinLock::new([const { None }; 32]);
-static CWD: SpinLock<String> = SpinLock::new(String::new());
-
-pub fn init() {
-    *CWD.lock() = String::from("/");
-    let mut table = FDS.lock();
-    for slot in table.iter_mut() {
-        *slot = None;
-    }
-}
 
 pub fn handle(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
@@ -211,38 +192,31 @@ fn read(fd: usize, pointer: usize, count: usize) -> isize {
         return 1;
     }
 
-    if fd >= FDS.lock().len() {
-        return EBADF;
-    }
+    process::with_files(|files| {
+        let Some(slot) = files.descriptors.get_mut(fd) else {
+            return EBADF;
+        };
+        let Some(entry) = slot.as_mut() else {
+            return EBADF;
+        };
 
-    let meta = {
-        let table = FDS.lock();
-        table[fd]
-            .as_ref()
-            .map(|fd| (fd.node.clone(), fd.offset, fd.writable, fd.append))
-    };
-    let Some((node, offset, _, _)) = meta else {
-        return EBADF;
-    };
-
-    if node.lock().kind() == Kind::Dir {
-        return EISDIR;
-    }
-
-    let want = count.min(MAX_IO);
-    let mut buffer = vec![0u8; want];
-    let read = node.lock().read_at(offset, &mut buffer);
-    if read > 0 {
-        let mut table = FDS.lock();
-        if let Some(slot) = table[fd].as_mut() {
-            slot.offset = offset + read;
+        if entry.node.lock().kind() == Kind::Dir {
+            return EISDIR;
         }
-    }
 
-    if !copy_to_user(pointer, &buffer[..read]) {
-        return EFAULT;
-    }
-    read as isize
+        let want = count.min(MAX_IO);
+        let mut buffer = vec![0u8; want];
+        let read = entry.node.lock().read_at(entry.offset, &mut buffer);
+        if read > 0 {
+            entry.offset += read;
+        }
+
+        if !copy_to_user(pointer, &buffer[..read]) {
+            return EFAULT;
+        }
+        read as isize
+    })
+    .unwrap_or(EBADF)
 }
 
 fn write(fd: usize, pointer: usize, count: usize) -> isize {
@@ -260,30 +234,27 @@ fn write(fd: usize, pointer: usize, count: usize) -> isize {
         return data.len() as isize;
     }
 
-    if fd >= FDS.lock().len() {
-        return EBADF;
-    }
+    process::with_files(|files| {
+        let Some(slot) = files.descriptors.get_mut(fd) else {
+            return EBADF;
+        };
+        let Some(entry) = slot.as_mut() else {
+            return EBADF;
+        };
+        if !entry.writable {
+            return EBADF;
+        }
 
-    let meta = {
-        let table = FDS.lock();
-        table[fd]
-            .as_ref()
-            .map(|fd| (fd.node.clone(), fd.offset, fd.writable, fd.append))
-    };
-    let Some((node, offset, writable, append)) = meta else {
-        return EBADF;
-    };
-    if !writable {
-        return EBADF;
-    }
-
-    let start = if append { node.lock().size() } else { offset };
-    let written = node.lock().write_at(start, &data);
-    let mut table = FDS.lock();
-    if let Some(slot) = table[fd].as_mut() {
-        slot.offset = start + written;
-    }
-    written as isize
+        let start = if entry.append {
+            entry.node.lock().size()
+        } else {
+            entry.offset
+        };
+        let written = entry.node.lock().write_at(start, &data);
+        entry.offset = start + written;
+        written as isize
+    })
+    .unwrap_or(EBADF)
 }
 
 fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
@@ -293,7 +264,9 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
     let Some(fs) = vfs::get() else {
         return ENOENT;
     };
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
 
     let create = flags & O_CREAT != 0;
     let writable = flags & (O_WRITE | O_RDWR) != 0;
@@ -327,60 +300,66 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
         node.lock().truncate();
     }
 
-    let mut table = FDS.lock();
-    for index in 3..table.len() {
-        if table[index].is_none() {
-            table[index] = Some(Fd {
-                node,
-                offset: 0,
-                writable,
-                append,
-            });
-            return index as isize;
+    process::with_files(|files| {
+        for index in 3..files.descriptors.len() {
+            if files.descriptors[index].is_none() {
+                files.descriptors[index] = Some(process::Fd {
+                    node,
+                    offset: 0,
+                    writable,
+                    append,
+                });
+                return index as isize;
+            }
         }
-    }
-
-    ENFILE
+        ENFILE
+    })
+    .unwrap_or(EBADF)
 }
 
 fn close(fd: usize) -> isize {
     if fd < 3 {
         return EBADF;
     }
-    let mut table = FDS.lock();
-    if fd >= table.len() || table[fd].is_none() {
-        return EBADF;
-    }
-    table[fd] = None;
-    0
+    process::with_files(|files| match files.descriptors.get_mut(fd) {
+        Some(slot) if slot.is_some() => {
+            *slot = None;
+            0
+        }
+        _ => EBADF,
+    })
+    .unwrap_or(EBADF)
 }
 
 fn lseek(fd: usize, offset: isize, whence: usize) -> isize {
-    if fd < 3 || fd >= FDS.lock().len() {
+    if fd < 3 {
         return EBADF;
     }
+    process::with_files(|files| {
+        let Some(entry) = files.descriptors.get_mut(fd).and_then(|slot| slot.as_mut()) else {
+            return EBADF;
+        };
 
-    let mut table = FDS.lock();
-    let Some(slot) = table[fd].as_mut() else {
-        return EBADF;
-    };
-
-    let base = match whence {
-        0 => 0,
-        1 => slot.offset as isize,
-        2 => slot.node.lock().size() as isize,
-        _ => return EINVAL,
-    };
-    let target = match base.checked_add(offset) {
-        Some(value) if value >= 0 => value as usize,
-        _ => return EINVAL,
-    };
-    slot.offset = target;
-    target as isize
+        let base = match whence {
+            0 => 0,
+            1 => entry.offset as isize,
+            2 => entry.node.lock().size() as isize,
+            _ => return EINVAL,
+        };
+        let target = match base.checked_add(offset) {
+            Some(value) if value >= 0 => value as usize,
+            _ => return EINVAL,
+        };
+        entry.offset = target;
+        target as isize
+    })
+    .unwrap_or(EBADF)
 }
 
 fn getcwd(pointer: usize, size: usize) -> isize {
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
     let bytes = cwd.as_bytes();
     let needed = bytes.len() + 1;
     let mut out = vec![0u8; needed];
@@ -405,7 +384,9 @@ fn chdir(pointer: usize) -> isize {
     let Some(fs) = vfs::get() else {
         return ENOENT;
     };
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
 
     match fs.resolve(&cwd, &path) {
         Ok(node) => {
@@ -413,7 +394,7 @@ fn chdir(pointer: usize) -> isize {
                 return ENOTDIR;
             }
             let normalized = fs.normalize(&cwd, &path);
-            *CWD.lock() = normalized;
+            process::with_files(|files| files.cwd = normalized);
             0
         }
         Err(error) => errno(error),
@@ -427,7 +408,9 @@ fn mkdir(pointer: usize) -> isize {
     let Some(fs) = vfs::get() else {
         return ENOENT;
     };
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
     match fs.mkdir(&cwd, &path) {
         Ok(()) => 0,
         Err(error) => errno(error),
@@ -441,7 +424,9 @@ fn unlink(pointer: usize) -> isize {
     let Some(fs) = vfs::get() else {
         return ENOENT;
     };
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
     match fs.remove(&cwd, &path) {
         Ok(()) => 0,
         Err(error) => errno(error),
@@ -490,7 +475,9 @@ fn list(pointer: usize, buffer: usize, size: usize) -> isize {
     let Some(fs) = vfs::get() else {
         return ENOENT;
     };
-    let cwd = CWD.lock().clone();
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
     let entries = match fs.list(&cwd, &path) {
         Ok(entries) => entries,
         Err(error) => return errno(error),

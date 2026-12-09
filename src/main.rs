@@ -106,7 +106,6 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let _ = fs.write("/", "bin/init", INIT);
     let _ = fs.write("/", "bin/hello", HELLO);
     let _ = fs.write("/", "bin/probe", PROBE);
-    syscall::init();
 
     println!("starting init");
     match process::run_path("/bin/init") {

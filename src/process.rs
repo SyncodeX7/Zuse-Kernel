@@ -39,7 +39,27 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy)]
+pub struct Fd {
+    pub node: vfs::NodeRef,
+    pub offset: usize,
+    pub writable: bool,
+    pub append: bool,
+}
+
+pub struct Files {
+    pub descriptors: [Option<Fd>; 32],
+    pub cwd: String,
+}
+
+impl Files {
+    fn new() -> Self {
+        Self {
+            descriptors: [const { None }; 32],
+            cwd: String::from("/"),
+        }
+    }
+}
+
 struct Process {
     pid: i32,
     parent: i32,
@@ -49,9 +69,11 @@ struct Process {
     state: State,
     exit_code: i32,
     waiting: Option<i32>,
+    files: Files,
 }
 
-static PROCESSES: SpinLock<[Option<Process>; MAX_PROCESSES]> = SpinLock::new([None; MAX_PROCESSES]);
+static PROCESSES: SpinLock<[Option<Process>; MAX_PROCESSES]> =
+    SpinLock::new([const { None }; MAX_PROCESSES]);
 static CURRENT: AtomicI32 = AtomicI32::new(0);
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static MAIN_PID: AtomicI32 = AtomicI32::new(0);
@@ -123,6 +145,16 @@ pub fn current_pid() -> i32 {
     CURRENT.load(Ordering::Acquire)
 }
 
+pub fn with_files<R>(function: impl FnOnce(&mut Files) -> R) -> Option<R> {
+    let pid = current_pid();
+    let mut table = PROCESSES.lock();
+    let process = table
+        .iter_mut()
+        .flatten()
+        .find(|process| process.pid == pid)?;
+    Some(function(&mut process.files))
+}
+
 pub fn parent_pid() -> i32 {
     let pid = current_pid();
     let table = PROCESSES.lock();
@@ -174,6 +206,7 @@ fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
         state: State::Ready,
         exit_code: 0,
         waiting: None,
+        files: Files::new(),
     };
 
     let mut table = PROCESSES.lock();
