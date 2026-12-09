@@ -8,11 +8,23 @@ LOG="${BUILD}/boot-test.log"
 mkdir -p "${BUILD}"
 rm -f "${LOG}"
 
+wait_for() {
+    local i
+    for ((i = 0; i < 400; i++)); do
+        if grep -q -- "$2" "$1" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
+}
+
 (
-    sleep 8
+    wait_for "${LOG}" "phronix:/>"
+    sleep 1
     printf 'uname\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
-) | timeout 35 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
+) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
 if ! grep -q "phronix kernel 0.1.0" "${LOG}"; then
     echo "the kernel did not start" >&2
@@ -100,9 +112,12 @@ mcopy -i "${TAMPER}/esp.img" ::/EFI/Phronix/KERNEL.EFI "${TAMPER}/staging/KERNEL
 printf 'x' >> "${TAMPER}/staging/KERNEL.EFI"
 mcopy -o -i "${TAMPER}/esp.img" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Phronix/KERNEL.EFI
 
+rm -f "${BUILD}/tamper.log"
+
 (
-    sleep 12
-) | timeout 30 env BUILD="${TAMPER}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${BUILD}/tamper.log" 2>&1 || true
+    wait_for "${BUILD}/tamper.log" "Refusing to boot"
+    sleep 1
+) | timeout 40 env BUILD="${TAMPER}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${BUILD}/tamper.log" 2>&1 || true
 
 if ! grep -q "Refusing to boot" "${BUILD}/tamper.log"; then
     echo "the bootloader did not reject a modified kernel" >&2
