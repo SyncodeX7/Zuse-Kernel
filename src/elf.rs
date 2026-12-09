@@ -3,10 +3,18 @@ use alloc::vec::Vec;
 use crate::mem::{frames, paging};
 
 const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1;
 const PF_WRITE: u32 = 2;
 const PAGE: u64 = 4096;
 
 pub const USER_LIMIT: u64 = paging::USER_BASE + 0x0040_0000;
+
+struct Page {
+    address: u64,
+    frame: u64,
+    writable: bool,
+    executable: bool,
+}
 
 pub fn load(image: &[u8], root: u64) -> Option<u64> {
     if image.len() < 64 || &image[0..4] != b"\x7fELF" {
@@ -15,63 +23,88 @@ pub fn load(image: &[u8], root: u64) -> Option<u64> {
     if image[4] != 2 || image[5] != 1 {
         return None;
     }
-
-    let machine = read16(image, 18)?;
-    if machine != 62 {
+    if read16(image, 16)? != 2 {
+        return None;
+    }
+    if read16(image, 18)? != 62 {
+        return None;
+    }
+    if read32(image, 20)? != 1 {
         return None;
     }
 
     let entry = read64(image, 24)?;
-    let phoff = read64(image, 32)? as usize;
-    let phentsize = read16(image, 54)? as usize;
+    let phoff = read64(image, 32)?;
+    let phentsize = read16(image, 54)? as u64;
     let phnum = read16(image, 56)? as usize;
-    if phentsize < 56 {
+    if phentsize < 56 || phnum == 0 {
         return None;
     }
 
-    let mut pages: Vec<(u64, u64, u64)> = Vec::new();
+    let mut pages: Vec<Page> = Vec::new();
+    let mut loaded = false;
 
     for index in 0..phnum {
-        let base = phoff.checked_add(index.checked_mul(phentsize)?)?;
+        let base = phoff.checked_add((index as u64).checked_mul(phentsize)?)? as usize;
         let header = image.get(base..base + 56)?;
-        let kind = read32(header, 0)?;
-        if kind != PT_LOAD {
+        if read32(header, 0)? != PT_LOAD {
             continue;
         }
-        let flags = read32(header, 4)?;
-        let offset = read64(header, 8)? as usize;
-        let vaddr = read64(header, 16)?;
-        let filesz = read64(header, 32)? as usize;
-        let memsz = read64(header, 40)? as usize;
+        loaded = true;
 
-        if filesz > memsz || offset.checked_add(filesz)? > image.len() {
+        let flags = read32(header, 4)?;
+        let offset = read64(header, 8)?;
+        let vaddr = read64(header, 16)?;
+        let filesz = read64(header, 32)?;
+        let memsz = read64(header, 40)?;
+        let align = read64(header, 48)?;
+
+        if filesz > memsz || offset.checked_add(filesz)? > image.len() as u64 {
             return None;
         }
-        let end = vaddr.checked_add(memsz as u64)?;
+        if align > 1 {
+            if !align.is_power_of_two() {
+                return None;
+            }
+            if vaddr % align != offset % align {
+                return None;
+            }
+        }
+
+        let end = vaddr.checked_add(memsz)?;
         if vaddr < paging::USER_BASE || end > USER_LIMIT {
+            return None;
+        }
+
+        let writable = flags & PF_WRITE != 0;
+        let executable = flags & PF_X != 0;
+        if writable && executable {
             return None;
         }
 
         let mut page = vaddr & !(PAGE - 1);
         while page < end {
-            let slot = match pages.iter().position(|(mapped, _, _)| *mapped == page) {
+            let slot = match pages.iter().position(|entry| entry.address == page) {
                 Some(existing) => existing,
                 None => {
                     let frame = frames::alloc_frame()?;
-                    pages.push((page, frame, paging::PRESENT | paging::USER));
+                    pages.push(Page {
+                        address: page,
+                        frame,
+                        writable: false,
+                        executable: false,
+                    });
                     pages.len() - 1
                 }
             };
+            pages[slot].writable |= writable;
+            pages[slot].executable |= executable;
 
-            if flags & PF_WRITE != 0 {
-                pages[slot].2 |= paging::WRITE;
-            }
-
-            let frame = pages[slot].1;
+            let frame = pages[slot].frame;
             let copy_start = page.max(vaddr);
-            let copy_end = (page + PAGE).min(vaddr + filesz as u64);
+            let copy_end = (page + PAGE).min(vaddr + filesz);
             if copy_start < copy_end {
-                let from = offset + (copy_start - vaddr) as usize;
+                let from = (offset + (copy_start - vaddr)) as usize;
                 let to = frame + (copy_start - page);
                 unsafe {
                     core::ptr::copy_nonoverlapping(
@@ -86,8 +119,33 @@ pub fn load(image: &[u8], root: u64) -> Option<u64> {
         }
     }
 
-    for (virt, frame, flags) in pages {
-        if !paging::map_page_in(root, virt, frame, flags) {
+    if !loaded {
+        return None;
+    }
+
+    let entry_page = entry & !(PAGE - 1);
+    let entry_ok = pages
+        .iter()
+        .any(|page| page.address == entry_page && page.executable);
+    if !entry_ok {
+        return None;
+    }
+
+    for page in &pages {
+        if page.writable && page.executable {
+            return None;
+        }
+    }
+
+    for page in pages {
+        let mut flags = paging::PRESENT | paging::USER;
+        if page.writable {
+            flags |= paging::WRITE;
+        }
+        if !page.executable {
+            flags |= paging::NO_EXECUTE;
+        }
+        if !paging::map_page_in(root, page.address, page.frame, flags) {
             return None;
         }
     }

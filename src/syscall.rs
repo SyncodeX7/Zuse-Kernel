@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::arch::x86_64::cpu::UserAccess;
 use crate::arch::x86_64::interrupts::Registers;
 use crate::arch::x86_64::{rtc, timer};
 use crate::console;
@@ -49,6 +50,7 @@ const ENOENT: isize = -2;
 const ENOEXEC: isize = -8;
 const EBADF: isize = -9;
 const EACCES: isize = -13;
+const EFAULT: isize = -14;
 const EEXIST: isize = -17;
 const ENOTDIR: isize = -20;
 const EISDIR: isize = -21;
@@ -204,7 +206,7 @@ fn read(fd: usize, pointer: usize, count: usize) -> isize {
             _ => 0,
         };
         if !copy_to_user(pointer, &[byte]) {
-            return EINVAL;
+            return EFAULT;
         }
         return 1;
     }
@@ -238,7 +240,7 @@ fn read(fd: usize, pointer: usize, count: usize) -> isize {
     }
 
     if !copy_to_user(pointer, &buffer[..read]) {
-        return EINVAL;
+        return EFAULT;
     }
     read as isize
 }
@@ -250,7 +252,7 @@ fn write(fd: usize, pointer: usize, count: usize) -> isize {
 
     let want = count.min(MAX_IO);
     let Some(data) = copy_from_user(pointer, want) else {
-        return EINVAL;
+        return EFAULT;
     };
 
     if fd == 1 || fd == 2 {
@@ -286,7 +288,7 @@ fn write(fd: usize, pointer: usize, count: usize) -> isize {
 
 fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
     let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
+        return EFAULT;
     };
     let Some(fs) = vfs::get() else {
         return ENOENT;
@@ -384,8 +386,11 @@ fn getcwd(pointer: usize, size: usize) -> isize {
     let mut out = vec![0u8; needed];
     out[..bytes.len()].copy_from_slice(bytes);
     let count = needed.min(size);
-    if count == 0 || !copy_to_user(pointer, &out[..count]) {
+    if count == 0 {
         return EINVAL;
+    }
+    if !copy_to_user(pointer, &out[..count]) {
+        return EFAULT;
     }
     if count < needed {
         return ERANGE;
@@ -395,7 +400,7 @@ fn getcwd(pointer: usize, size: usize) -> isize {
 
 fn chdir(pointer: usize) -> isize {
     let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
+        return EFAULT;
     };
     let Some(fs) = vfs::get() else {
         return ENOENT;
@@ -417,7 +422,7 @@ fn chdir(pointer: usize) -> isize {
 
 fn mkdir(pointer: usize) -> isize {
     let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
+        return EFAULT;
     };
     let Some(fs) = vfs::get() else {
         return ENOENT;
@@ -431,7 +436,7 @@ fn mkdir(pointer: usize) -> isize {
 
 fn unlink(pointer: usize) -> isize {
     let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
+        return EFAULT;
     };
     let Some(fs) = vfs::get() else {
         return ENOENT;
@@ -452,7 +457,7 @@ fn uname(pointer: usize) -> isize {
         out[base..base + count].copy_from_slice(&field[..count]);
     }
     if !copy_to_user(pointer, &out) {
-        return EINVAL;
+        return EFAULT;
     }
     0
 }
@@ -473,14 +478,14 @@ fn date(pointer: usize, size: usize) -> isize {
     let bytes = text.as_bytes();
     let count = bytes.len().min(size);
     if !copy_to_user(pointer, &bytes[..count]) {
-        return EINVAL;
+        return EFAULT;
     }
     count as isize
 }
 
 fn list(pointer: usize, buffer: usize, size: usize) -> isize {
     let Some(path) = user_string(pointer, MAX_PATH) else {
-        return EINVAL;
+        return EFAULT;
     };
     let Some(fs) = vfs::get() else {
         return ENOENT;
@@ -502,7 +507,7 @@ fn list(pointer: usize, buffer: usize, size: usize) -> isize {
     let bytes = out.as_bytes();
     let count = bytes.len().min(size);
     if count > 0 && !copy_to_user(buffer, &bytes[..count]) {
-        return EINVAL;
+        return EFAULT;
     }
     count as isize
 }
@@ -512,7 +517,7 @@ fn ps(pointer: usize, size: usize) -> isize {
     let bytes = text.as_bytes();
     let count = bytes.len().min(size);
     if count > 0 && !copy_to_user(pointer, &bytes[..count]) {
-        return EINVAL;
+        return EFAULT;
     }
     count as isize
 }
@@ -533,6 +538,7 @@ fn copy_from_user(pointer: usize, count: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = vec![0u8; count];
+    let _access = UserAccess::begin();
     unsafe {
         core::ptr::copy_nonoverlapping(pointer as *const u8, out.as_mut_ptr(), count);
     }
@@ -543,6 +549,7 @@ fn copy_to_user(pointer: usize, data: &[u8]) -> bool {
     if !mapped(pointer, data.len()) {
         return false;
     }
+    let _access = UserAccess::begin();
     unsafe {
         core::ptr::copy_nonoverlapping(data.as_ptr(), pointer as *mut u8, data.len());
     }
@@ -551,6 +558,7 @@ fn copy_to_user(pointer: usize, data: &[u8]) -> bool {
 
 fn user_string(pointer: usize, limit: usize) -> Option<String> {
     let mut bytes = Vec::new();
+    let _access = UserAccess::begin();
     for offset in 0..limit {
         let address = pointer.checked_add(offset)?;
         if !mapped(address, 1) {

@@ -1,16 +1,21 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::arch::x86_64::io::{rdmsr, wrmsr};
+
 use super::frames;
 
 const PAGE: u64 = 4096;
 const GIB: u64 = 1024 * 1024 * 1024;
 const ENTRY_COUNT: u64 = 512;
 const DIRECT_GIB: u64 = 16;
+const EFER: u32 = 0xc000_0080;
+const EFER_NX: u64 = 1 << 11;
 
 pub const PRESENT: u64 = 1 << 0;
 pub const WRITE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
+pub const NO_EXECUTE: u64 = 1 << 63;
 const HUGE: u64 = 1 << 7;
 
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
@@ -52,6 +57,13 @@ pub fn activate(root: u64) {
 }
 
 pub fn init() -> bool {
+    unsafe {
+        let efer = rdmsr(EFER);
+        if efer & EFER_NX == 0 {
+            wrmsr(EFER, efer | EFER_NX);
+        }
+    }
+
     let Some(pml4) = frames::alloc_frame() else {
         return false;
     };

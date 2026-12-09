@@ -23,8 +23,25 @@ Phronix boots as a UEFI application, takes over the machine, sets up its own pag
 - running programs from the filesystem, with their exit status returned to the parent
 - replacing a running image in place with `exec`
 - a small `/bin/hello` program used to exercise spawning
+- no-execute and write-xor-execute for user code, data, and stack
+- a guard page below every user stack
+- SMEP and SMAP when the cpu supports them, with explicit user-copy windows
+- a faulting user process dies alone instead of taking the kernel down
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
+
+## security
+
+Security is the main goal, not an afterthought. The kernel treats every user
+pointer as hostile: it checks that the range is inside the user window and
+mapped before touching it, and returns `EFAULT` rather than guessing. User
+memory is never executable unless the program header says so, no user page is
+ever both writable and executable, and the stack keeps a hole below it so a
+growing stack hits a wall instead of quietly overwriting the image.
+
+`/bin/probe` is the test for that: it hands the kernel null, kernel-side, and
+overflowing pointers, then walks into the guard page. The kernel answers the
+first three with `EFAULT` and kills only the offending process on the last one.
 
 ## building
 
@@ -89,7 +106,7 @@ The image ends up at `build/esp.img`. The bootloader menu waits three seconds an
 ```
 src/main.rs            entry point and panic handler
 src/uefi/              firmware tables, console, keyboard, load options
-src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc
+src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc, cpu guards
 src/mem/               heap, frame allocator, memory map, page tables
 src/console/           native framebuffer and console switching
 src/elf.rs             ELF64 loader

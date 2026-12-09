@@ -23,6 +23,7 @@ use uefi::{Handle, Status, SystemTable};
 
 static INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/init.elf"));
 static HELLO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello.elf"));
+static PROBE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probe.elf"));
 
 #[global_allocator]
 static ALLOCATOR: mem::heap::Heap = mem::heap::Heap::new();
@@ -81,6 +82,21 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         println!("paging: could not build page tables");
     }
 
+    let guards = arch::x86_64::cpu::harden();
+    match (guards.nx, guards.wp, guards.smep, guards.smap) {
+        (true, true, true, true) => println!("cpu guards: nx, write-protect, smep, smap"),
+        _ => println!(
+            "cpu guards: nx {} write-protect {} smep {} smap {}",
+            on_off(guards.nx),
+            on_off(guards.wp),
+            on_off(guards.smep),
+            on_off(guards.smap)
+        ),
+    }
+    if !(guards.nx && guards.wp && guards.smep && guards.smap) {
+        println!("warning: this cpu does not enforce every guard");
+    }
+
     println!("interrupts: enabled");
     mem::report();
 
@@ -89,6 +105,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     vfs::install(fs);
     let _ = fs.write("/", "bin/init", INIT);
     let _ = fs.write("/", "bin/hello", HELLO);
+    let _ = fs.write("/", "bin/probe", PROBE);
     syscall::init();
 
     println!("starting init");
@@ -98,6 +115,10 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     }
 
     shell::run(fs);
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
 }
 
 fn release_boot_services() -> bool {

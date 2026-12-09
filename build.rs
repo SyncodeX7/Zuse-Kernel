@@ -32,7 +32,7 @@ fn main() {
         panic!("the init program failed to build");
     }
 
-    for name in ["init", "hello"] {
+    for name in ["init", "hello", "probe"] {
         let binary = target.join("x86_64-unknown-none/release").join(name);
         let data = fs::read(&binary).expect("could not read a user program");
         fs::write(out.join(format!("{name}.elf")), data).expect("could not stage a user program");

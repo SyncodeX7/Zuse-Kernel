@@ -188,10 +188,10 @@ fn build(image: &[u8]) -> Result<(u64, u64), ()> {
     let root = paging::new_space().ok_or(())?;
     let entry = elf::load(image, root).ok_or(())?;
 
-    let mut page = STACK_TOP - STACK_SIZE;
+    let mut page = STACK_TOP - STACK_SIZE + 4096;
     while page < STACK_TOP {
         let frame = frames::alloc_frame().ok_or(())?;
-        let flags = paging::PRESENT | paging::WRITE | paging::USER;
+        let flags = paging::PRESENT | paging::WRITE | paging::USER | paging::NO_EXECUTE;
         if !paging::map_page_in(root, page, frame, flags) {
             return Err(());
         }
@@ -471,6 +471,13 @@ pub fn preempt(registers: &Registers) -> u64 {
     gdt::set_kernel_stack(stack_top);
     paging::activate(root);
     context
+}
+
+pub fn fault_current(code: i32) -> u64 {
+    disable_interrupts();
+    let pid = CURRENT.load(Ordering::Acquire);
+    println!("process {} killed with status {}", pid, code);
+    exit_current(code)
 }
 
 fn return_to_kernel() -> ! {

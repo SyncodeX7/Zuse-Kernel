@@ -50,22 +50,35 @@ pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) -> u64 {
         return 0;
     }
 
-    println!();
-    println!(
+    let from_user = registers.cs & 3 == 3;
+
+    print!(
         "cpu exception {} error {:#x} at {:#x}",
         vector, registers.error, registers.rip
-    );
-    println!(
-        "cs {:#x} rflags {:#x} rsp {:#x} ss {:#x}",
-        registers.cs, registers.rflags, registers.rsp, registers.ss
     );
     if vector == 14 {
         let address: u64;
         unsafe {
             asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags));
         }
-        println!("fault address: {:#x}", address);
+        print!(", fault address {:#x}", address);
     }
+    println!();
+
+    if from_user {
+        let signal = match vector {
+            0 => 8,
+            1 | 3 => 5,
+            4 | 6 => 4,
+            _ => 11,
+        };
+        return crate::process::fault_current(128 + signal);
+    }
+
+    println!(
+        "cs {:#x} rflags {:#x} rsp {:#x} ss {:#x}",
+        registers.cs, registers.rflags, registers.rsp, registers.ss
+    );
     crate::arch::x86_64::halt();
 }
 
