@@ -15,7 +15,7 @@ kernel:
 bootloader:
 	$(MAKE) -C $(BOOTLOADER)
 
-image: kernel bootloader
+image: kernel
 	BUILD=$(abspath $(BUILD)) TARGET=$(TARGET) PROFILE=$(PROFILE) BOOTLOADER=$(abspath $(BOOTLOADER)) ./scripts/mkimage.sh
 
 run: image

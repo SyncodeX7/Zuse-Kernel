@@ -17,6 +17,18 @@ if [[ ! -f "${KERNEL}" ]]; then
     exit 1
 fi
 
+if [[ ! -d "${BOOTLOADER}" ]]; then
+    echo "bootloader is missing: ${BOOTLOADER}" >&2
+    exit 1
+fi
+
+KERNEL_HASH="$(sha256sum "${KERNEL}" | cut -d' ' -f1)"
+rm -f "${BOOTLOADER}/build/bootx64.o"
+if ! make -C "${BOOTLOADER}" KERNEL_HASH="${KERNEL_HASH}" >/dev/null; then
+    echo "could not build the bootloader" >&2
+    exit 1
+fi
+
 if [[ ! -f "${LOADER}" ]]; then
     echo "bootloader is not built: ${LOADER}" >&2
     exit 1

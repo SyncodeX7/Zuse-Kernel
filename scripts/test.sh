@@ -92,4 +92,28 @@ if ! grep -q "hello from the fs" "${LOG}"; then
     exit 1
 fi
 
+TAMPER="${BUILD}/tamper"
+rm -rf "${TAMPER}"
+mkdir -p "${TAMPER}/staging"
+cp "${BUILD}/esp.img" "${TAMPER}/esp.img"
+mcopy -i "${TAMPER}/esp.img" ::/EFI/Phronix/KERNEL.EFI "${TAMPER}/staging/KERNEL.EFI"
+printf 'x' >> "${TAMPER}/staging/KERNEL.EFI"
+mcopy -o -i "${TAMPER}/esp.img" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Phronix/KERNEL.EFI
+
+(
+    sleep 12
+) | timeout 30 env BUILD="${TAMPER}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${BUILD}/tamper.log" 2>&1 || true
+
+if ! grep -q "Refusing to boot" "${BUILD}/tamper.log"; then
+    echo "the bootloader did not reject a modified kernel" >&2
+    tail -20 "${BUILD}/tamper.log" >&2
+    exit 1
+fi
+
+if grep -q "phronix kernel" "${BUILD}/tamper.log"; then
+    echo "a modified kernel was started anyway" >&2
+    tail -20 "${BUILD}/tamper.log" >&2
+    exit 1
+fi
+
 echo "boot test passed"

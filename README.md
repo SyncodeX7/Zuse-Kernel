@@ -43,6 +43,19 @@ growing stack hits a wall instead of quietly overwriting the image.
 overflowing pointers, then walks into the guard page. The kernel answers the
 first three with `EFAULT` and kills only the offending process on the last one.
 
+The image that boots is verified before it runs. `make image` hashes the kernel
+and builds the bootloader with that digest pinned inside it; the loader reads
+the kernel once, hashes the same bytes, and passes that buffer to `LoadImage()`.
+A kernel that does not match is never started. `make test` covers this by
+patching one byte onto the kernel on the ESP and checking that the loader
+refuses it.
+
+That still leaves the loader itself and the firmware below it trusted, so
+the next steps are a smaller kernel attack surface (a per-process address space
+without the direct map, kernel text and rodata read-only) rather than calling
+the chain done.
+
+
 ## building
 
 The bootloader is a separate repository and needs to sit next to this one:
