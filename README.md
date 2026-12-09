@@ -1,4 +1,4 @@
-# zuse
+# Zuse
 
 A Unix-like kernel for x86_64, written in Rust. The end goal is a small but complete POSIX system that boots to a usable shell. Redox is the main source of ideas: keep the structure simple, write it all in Rust, and make the interfaces explicit.
 
@@ -6,7 +6,7 @@ Named after Konrad Zuse, who built the Z3, the first programmable, fully automat
 
 Zuse boots as a UEFI application, takes over the machine, sets up its own page tables and interrupt handlers, and starts a small init program in ring 3. That init is a shell: it reads commands from the keyboard or serial port and talks to the kernel through `int 0x80`. If it exits, the kernel drops back to a built-in recovery shell.
 
-## what works
+## What Works
 
 - booting through Zuse Bootloader
 - leaving UEFI boot services and owning the hardware directly
@@ -33,7 +33,7 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
 
-## security
+## Security
 
 Security is the main goal, not an afterthought. The kernel treats every user
 pointer as hostile: it checks that the range is inside the user window and
@@ -67,7 +67,7 @@ rodata are read-only in the kernel view rather than sitting in the writable
 direct map.
 
 
-## building
+## Building
 
 The bootloader is a separate repository and needs to sit next to this one:
 
@@ -80,7 +80,7 @@ The bootloader is a separate repository and needs to sit next to this one:
 Both are public:
 
 ```
-git clone https://github.com/SyncodeX7/Zuse Bootloader
+git clone https://github.com/SyncodeX7/Zuse-Bootloader
 git clone https://github.com/SyncodeX7/Zuse-Kernel
 ```
 
@@ -125,7 +125,7 @@ make test
 
 The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Zuse\KERNEL.EFI`.
 
-## layout
+## Layout
 
 ```
 src/main.rs            entry point and panic handler
@@ -143,6 +143,6 @@ boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers
 ```
 
-## license
+## License
 
 GPLv3 or later. See LICENSE.
