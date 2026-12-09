@@ -108,20 +108,7 @@ pub fn map_into(root: u64) -> bool {
     let gdt = core::ptr::addr_of!(GDT) as u64;
     let tss = core::ptr::addr_of!(TSS) as u64;
     let ist = core::ptr::addr_of!(IST_STACK) as u64;
-    crate::mem::paging::map_supervisor_range(
-        root,
-        gdt,
-        gdt + size_of::<[u64; 7]>() as u64,
-        false,
-    ) && crate::mem::paging::map_supervisor_range(
-        root,
-        tss,
-        tss + size_of::<Tss>() as u64,
-        false,
-    ) && crate::mem::paging::map_supervisor_range(
-        root,
-        ist,
-        ist + IST_SIZE as u64,
-        false,
-    )
+    crate::mem::paging::map_supervisor_range(root, gdt, gdt + size_of::<[u64; 7]>() as u64, false)
+        && crate::mem::paging::map_supervisor_range(root, tss, tss + size_of::<Tss>() as u64, false)
+        && crate::mem::paging::map_supervisor_range(root, ist, ist + IST_SIZE as u64, false)
 }
