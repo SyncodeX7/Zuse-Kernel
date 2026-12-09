@@ -35,7 +35,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     uefi::console::clear();
     uefi::disable_watchdog();
 
-    println!("phronix kernel 0.1.0");
+    println!("zuse kernel 0.1.0");
     println!("booting on x86_64");
     println!();
 
@@ -68,7 +68,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
             None => console::init_serial(),
         }
         println!();
-        println!("phronix kernel 0.1.0");
+        println!("zuse kernel 0.1.0");
         println!("firmware services released");
     } else {
         println!("could not leave boot services, staying on firmware console");

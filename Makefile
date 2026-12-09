@@ -3,7 +3,7 @@ MAKE ?= make
 BUILD ?= build
 TARGET ?= x86_64-unknown-uefi
 PROFILE ?= release
-BOOTLOADER ?= ../My-UEFI-Bootloader
+BOOTLOADER ?= ../Zuse Bootloader
 
 .PHONY: all kernel bootloader image run headless test clean
 

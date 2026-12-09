@@ -20,19 +20,19 @@ wait_for() {
 }
 
 (
-    wait_for "${LOG}" "phronix:/>"
+    wait_for "${LOG}" "zuse:/>"
     sleep 1
     printf 'uname\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
 ) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
-if ! grep -q "phronix kernel 0.1.0" "${LOG}"; then
+if ! grep -q "zuse kernel 0.1.0" "${LOG}"; then
     echo "the kernel did not start" >&2
     tail -20 "${LOG}" >&2
     exit 1
 fi
 
-if ! grep -q "Phronix phronix 0.1.0 x86_64" "${LOG}"; then
+if ! grep -q "Zuse zuse 0.1.0 x86_64" "${LOG}"; then
     echo "the shell did not answer uname" >&2
     tail -20 "${LOG}" >&2
     exit 1
@@ -44,7 +44,7 @@ if ! grep -q "memory:" "${LOG}"; then
     exit 1
 fi
 
-if ! grep -q "phronix user shell" "${LOG}"; then
+if ! grep -q "zuse user shell" "${LOG}"; then
     echo "the user program did not run" >&2
     tail -20 "${LOG}" >&2
     exit 1
@@ -92,7 +92,7 @@ if ! grep -q "pid ppid state" "${LOG}"; then
     exit 1
 fi
 
-if ! grep -q "welcome to phronix" "${LOG}"; then
+if ! grep -q "welcome to zuse" "${LOG}"; then
     echo "the root filesystem was not mounted" >&2
     tail -20 "${LOG}" >&2
     exit 1
@@ -108,9 +108,9 @@ TAMPER="${BUILD}/tamper"
 rm -rf "${TAMPER}"
 mkdir -p "${TAMPER}/staging"
 cp "${BUILD}/esp.img" "${TAMPER}/esp.img"
-mcopy -i "${TAMPER}/esp.img" ::/EFI/Phronix/KERNEL.EFI "${TAMPER}/staging/KERNEL.EFI"
+mcopy -i "${TAMPER}/esp.img" ::/EFI/Zuse/KERNEL.EFI "${TAMPER}/staging/KERNEL.EFI"
 printf 'x' >> "${TAMPER}/staging/KERNEL.EFI"
-mcopy -o -i "${TAMPER}/esp.img" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Phronix/KERNEL.EFI
+mcopy -o -i "${TAMPER}/esp.img" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Zuse/KERNEL.EFI
 
 rm -f "${BUILD}/tamper.log"
 
@@ -125,7 +125,7 @@ if ! grep -q "Refusing to boot" "${BUILD}/tamper.log"; then
     exit 1
 fi
 
-if grep -q "phronix kernel" "${BUILD}/tamper.log"; then
+if grep -q "zuse kernel" "${BUILD}/tamper.log"; then
     echo "a modified kernel was started anyway" >&2
     tail -20 "${BUILD}/tamper.log" >&2
     exit 1

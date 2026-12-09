@@ -1,12 +1,14 @@
-# phronix
+# zuse
 
 A Unix-like kernel for x86_64, written in Rust. The end goal is a small but complete POSIX system that boots to a usable shell. Redox is the main source of ideas: keep the structure simple, write it all in Rust, and make the interfaces explicit.
 
-Phronix boots as a UEFI application, takes over the machine, sets up its own page tables and interrupt handlers, and starts a small init program in ring 3. That init is a shell: it reads commands from the keyboard or serial port and talks to the kernel through `int 0x80`. If it exits, the kernel drops back to a built-in recovery shell.
+Named after Konrad Zuse, who built the Z3, the first programmable, fully automatic digital computer.
+
+Zuse boots as a UEFI application, takes over the machine, sets up its own page tables and interrupt handlers, and starts a small init program in ring 3. That init is a shell: it reads commands from the keyboard or serial port and talks to the kernel through `int 0x80`. If it exits, the kernel drops back to a built-in recovery shell.
 
 ## what works
 
-- booting through My-UEFI-Bootloader
+- booting through Zuse Bootloader
 - leaving UEFI boot services and owning the hardware directly
 - a GDT with kernel and user segments, a TSS, and an IDT
 - a 16 GiB identity direct map built from 2 MiB pages
@@ -71,15 +73,15 @@ The bootloader is a separate repository and needs to sit next to this one:
 
 ```
 .
-├── My-UEFI-Bootloader
-└── Phronix-Kernel
+├── Zuse Bootloader
+└── Zuse-Kernel
 ```
 
 Both are public:
 
 ```
-git clone https://github.com/SyncodeX7/My-UEFI-Bootloader
-git clone https://github.com/SyncodeX7/Phronix-Kernel
+git clone https://github.com/SyncodeX7/Zuse Bootloader
+git clone https://github.com/SyncodeX7/Zuse-Kernel
 ```
 
 The build calls `make` in the bootloader directory, so its output does not have to exist beforehand.
@@ -121,7 +123,7 @@ Run the boot test:
 make test
 ```
 
-The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Phronix\KERNEL.EFI`.
+The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Zuse\KERNEL.EFI`.
 
 ## layout
 

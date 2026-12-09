@@ -5,9 +5,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD:-${ROOT}/build}"
 TARGET="${TARGET:-x86_64-unknown-uefi}"
 PROFILE="${PROFILE:-release}"
-BOOTLOADER="${BOOTLOADER:-${ROOT}/../My-UEFI-Bootloader}"
+BOOTLOADER="${BOOTLOADER:-${ROOT}/../Zuse-Bootloader}"
 
-KERNEL="${ROOT}/target/${TARGET}/${PROFILE}/phronix.efi"
+KERNEL="${ROOT}/target/${TARGET}/${PROFILE}/zuse.efi"
 LOADER="${BOOTLOADER}/build/BOOTX64.EFI"
 ESP="${BUILD}/esp"
 IMAGE="${BUILD}/esp.img"
@@ -35,14 +35,14 @@ if [[ ! -f "${LOADER}" ]]; then
 fi
 
 rm -rf "${ESP}"
-mkdir -p "${ESP}/EFI/BOOT" "${ESP}/EFI/Phronix" "${ESP}/loader/entries"
+mkdir -p "${ESP}/EFI/BOOT" "${ESP}/EFI/Zuse" "${ESP}/loader/entries"
 cp "${LOADER}" "${ESP}/EFI/BOOT/BOOTX64.EFI"
-cp "${KERNEL}" "${ESP}/EFI/Phronix/KERNEL.EFI"
+cp "${KERNEL}" "${ESP}/EFI/Zuse/KERNEL.EFI"
 cp "${ROOT}/boot/loader.conf" "${ESP}/loader/loader.conf"
-cp "${ROOT}/boot/phronix.conf" "${ESP}/loader/entries/phronix.conf"
+cp "${ROOT}/boot/zuse.conf" "${ESP}/loader/entries/zuse.conf"
 
 dd if=/dev/zero of="${IMAGE}" bs=1M count=64 status=none
-mkfs.vfat -F 32 -n PHRONIX "${IMAGE}" >/dev/null
+mkfs.vfat -F 32 -n ZUSE "${IMAGE}" >/dev/null
 mcopy -i "${IMAGE}" -s "${ESP}"/* ::/
 
 echo "wrote ${IMAGE}"

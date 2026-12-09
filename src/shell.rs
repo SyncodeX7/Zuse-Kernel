@@ -15,7 +15,7 @@ pub fn run(fs: &FileSystem) -> ! {
     let mut buffer = [0u8; MAX_LINE];
 
     loop {
-        print!("phronix:{}> ", cwd);
+        print!("zuse:{}> ", cwd);
         if let Some(line) = read_line(&mut buffer) {
             execute(fs, &mut cwd, line);
         }
@@ -88,7 +88,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             let rest = line.strip_prefix("echo").unwrap_or("").trim_start();
             println!("{}", rest);
         }
-        "uname" => println!("Phronix phronix 0.1.0 x86_64"),
+        "uname" => println!("Zuse zuse 0.1.0 x86_64"),
         "cpu" => {
             let vendor_bytes = cpu::vendor();
             let vendor = core::str::from_utf8(&vendor_bytes).unwrap_or("unknown");

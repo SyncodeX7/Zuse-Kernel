@@ -134,7 +134,7 @@ impl FileSystem {
         let _ = fs.write(
             "/",
             "readme",
-            b"welcome to phronix\nthis filesystem lives in kernel memory\n",
+            b"welcome to zuse\nthis filesystem lives in kernel memory\n",
         );
 
         fs

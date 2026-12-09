@@ -463,14 +463,14 @@ fn run(line: &str) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
-    puts("\nphronix user shell\n");
+    puts("\nzuse user shell\n");
     puts("type help for a list of commands\n\n");
 
     let mut buffer = [0u8; MAX_LINE];
     let mut path = [0u8; MAX_PATH];
 
     loop {
-        puts("phronix:");
+        puts("zuse:");
         let end = cwd(&mut path);
         write(1, &path[..end]);
         puts("> ");

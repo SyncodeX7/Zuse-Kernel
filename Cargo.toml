@@ -1,18 +1,18 @@
 [package]
-name = "phronix-kernel"
+name = "zuse-kernel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
-description = "The Phronix kernel"
-repository = "https://github.com/SyncodeX7/Phronix-Kernel"
+description = "The Zuse kernel, named after Konrad Zuse, builder of the first programmable, fully automatic digital computer"
+repository = "https://github.com/SyncodeX7/Zuse-Kernel"
 readme = "README.md"
 
 [dependencies]
 font8x8 = { version = "0.3.1", default-features = false }
 
 [[bin]]
-name = "phronix"
+name = "zuse"
 path = "src/main.rs"
 
 [profile.dev]

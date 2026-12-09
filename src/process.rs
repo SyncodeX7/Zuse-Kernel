@@ -83,17 +83,17 @@ static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
 global_asm!(
     r#"
     .section .text
-    .global phronix_start_scheduler
-    phronix_start_scheduler:
+    .global zuse_start_scheduler
+    zuse_start_scheduler:
         push rbx
         push rbp
         push r12
         push r13
         push r14
         push r15
-        mov [rip + phronix_sched_rsp], rsp
-        lea rax, [rip + phronix_sched_resume]
-        mov [rip + phronix_sched_rip], rax
+        mov [rip + zuse_sched_rsp], rsp
+        lea rax, [rip + zuse_sched_resume]
+        mov [rip + zuse_sched_rip], rax
         mov rsp, rdi
         pop r15
         pop r14
@@ -113,7 +113,7 @@ global_asm!(
         add rsp, 16
         jmp trampoline_leave_frame
 
-    phronix_sched_resume:
+    zuse_sched_resume:
         pop r15
         pop r14
         pop r13
@@ -124,20 +124,20 @@ global_asm!(
 
     .section .bss
     .align 8
-    phronix_sched_rsp:
+    zuse_sched_rsp:
         .quad 0
-    phronix_sched_rip:
+    zuse_sched_rip:
         .quad 0
     "#
 );
 
 unsafe extern "sysv64" {
-    fn phronix_start_scheduler(context: u64);
+    fn zuse_start_scheduler(context: u64);
 }
 
 unsafe extern "C" {
-    static phronix_sched_rsp: u64;
-    static phronix_sched_rip: u64;
+    static zuse_sched_rsp: u64;
+    static zuse_sched_rip: u64;
 }
 
 pub fn current_pid() -> i32 {
@@ -304,7 +304,7 @@ fn start(pid: i32) -> Result<i32, ()> {
 
     disable_interrupts();
     unsafe {
-        phronix_start_scheduler(context);
+        zuse_start_scheduler(context);
     }
 
     Ok(MAIN_CODE.load(Ordering::Acquire))
@@ -522,8 +522,8 @@ fn return_to_kernel() -> ! {
     MAIN_PID.store(0, Ordering::Release);
     paging::activate(KERNEL_ROOT.load(Ordering::Acquire));
 
-    let stack = unsafe { phronix_sched_rsp };
-    let resume = unsafe { phronix_sched_rip };
+    let stack = unsafe { zuse_sched_rsp };
+    let resume = unsafe { zuse_sched_rip };
     unsafe {
         asm!(
             "mov rsp, {stack}",

@@ -26,10 +26,10 @@ impl Entry {
         }
     }
 
-    fn set(&mut self, handler: u64, selector: u16, flags: u8) {
+    fn set(&mut self, handler: u64, selector: u16, flags: u8, ist: u8) {
         self.offset_low = handler as u16;
         self.selector = selector;
-        self.ist = 0;
+        self.ist = ist & 7;
         self.flags = flags;
         self.offset_mid = (handler >> 16) as u16;
         self.offset_high = (handler >> 32) as u32;
@@ -48,9 +48,10 @@ pub fn init() {
     unsafe {
         let table = &raw mut IDT as *mut Entry;
         for (vector, handler) in trampoline_stub_table.iter().enumerate() {
-            (*table.add(vector)).set(*handler, 0x08, 0x8e);
+            let ist = matches!(vector, 2 | 8 | 18) as u8;
+            (*table.add(vector)).set(*handler, 0x08, 0x8e, ist);
         }
-        (*table.add(0x80)).set(trampoline_syscall as *const () as u64, 0x08, 0xef);
+        (*table.add(0x80)).set(trampoline_syscall as *const () as u64, 0x08, 0xef, 0);
 
         let pointer = Pointer {
             limit: (size_of::<[Entry; 256]>() - 1) as u16,

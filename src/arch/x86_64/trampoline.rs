@@ -90,9 +90,13 @@ trampoline_syscall:
     push 0x80
     jmp trampoline_enter
 
+    .global trampoline_nmi
+trampoline_nmi:
+    iretq
+
 trampoline_enter:
     test byte ptr [rsp + 24], 3
-    jz isr_common
+    jz trampoline_kernel_entry
     cld
     mov [rip + scratch_rax], rax
     mov rax, [rip + tramp_kernel_cr3]
@@ -115,6 +119,21 @@ trampoline_enter:
     jne 1f
     sti
 1:
+    jmp isr_common
+
+trampoline_kernel_entry:
+    mov [rip + scratch_rax], rax
+    mov [rip + scratch_rsi], rsi
+    mov rax, [rip + tramp_kernel_cr3]
+    mov rsi, cr3
+    test rax, rax
+    jz 1f
+    cmp rsi, rax
+    je 1f
+    mov cr3, rax
+1:
+    mov rax, [rip + scratch_rax]
+    mov rsi, [rip + scratch_rsi]
     jmp isr_common
 
     .global trampoline_leave_frame
@@ -148,7 +167,7 @@ __trampoline_end:
     .p2align 3
     .global trampoline_stub_table
 trampoline_stub_table:
-    .quad trampoline_0, trampoline_1, trampoline_2, trampoline_3
+    .quad trampoline_0, trampoline_1, trampoline_nmi, trampoline_3
     .quad trampoline_4, trampoline_5, trampoline_6, trampoline_7
     .quad trampoline_8, trampoline_9, trampoline_10, trampoline_11
     .quad trampoline_12, trampoline_13, trampoline_14, trampoline_15
