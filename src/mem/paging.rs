@@ -260,6 +260,58 @@ pub fn translate_in(root: u64, virt: u64) -> Option<u64> {
     }
 }
 
+pub fn free_space(root: u64) {
+    if root == 0 {
+        return;
+    }
+
+    for pml4_index in 0..512usize {
+        let pml4_val = unsafe { *((root as *const u64).add(pml4_index)) };
+        if pml4_val & PRESENT == 0 {
+            continue;
+        }
+        let pdpt = pml4_val & ADDRESS;
+
+        for pdpt_index in 0..512usize {
+            let pdpt_val = unsafe { *((pdpt as *const u64).add(pdpt_index)) };
+            if pdpt_val & PRESENT == 0 {
+                continue;
+            }
+            let pd = pdpt_val & ADDRESS;
+
+            for pd_index in 0..512usize {
+                let pd_val = unsafe { *((pd as *const u64).add(pd_index)) };
+                if pd_val & PRESENT == 0 {
+                    continue;
+                }
+                if pd_val & HUGE != 0 {
+                    continue;
+                }
+                let pt = pd_val & ADDRESS;
+
+                for pt_index in 0..512usize {
+                    let pt_val = unsafe { *((pt as *const u64).add(pt_index)) };
+                    if pt_val & PRESENT == 0 {
+                        continue;
+                    }
+                    let phys = pt_val & ADDRESS;
+                    let virt = (pml4_index as u64) << 39
+                        | (pdpt_index as u64) << 30
+                        | (pd_index as u64) << 21
+                        | (pt_index as u64) << 12;
+                    if virt != phys {
+                        frames::free_frame(phys);
+                    }
+                }
+                frames::free_frame(pt);
+            }
+            frames::free_frame(pd);
+        }
+        frames::free_frame(pdpt);
+    }
+    frames::free_frame(root);
+}
+
 pub fn describe() -> (u64, u64) {
     (DIRECT_GIB, CURRENT.load(Ordering::Acquire))
 }

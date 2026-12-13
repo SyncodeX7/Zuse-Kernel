@@ -2,6 +2,7 @@ use crate::sync::SpinLock;
 
 const PAGE_SIZE: u64 = 4096;
 const MAX_REGIONS: usize = 64;
+const MAX_FREE: usize = 4096;
 const LOW_MEMORY: u64 = 0x10_0000;
 
 struct Allocator {
@@ -11,11 +12,21 @@ struct Allocator {
     next: u64,
 }
 
+struct FreeList {
+    frames: [u64; MAX_FREE],
+    count: usize,
+}
+
 static ALLOCATOR: SpinLock<Allocator> = SpinLock::new(Allocator {
     regions: [(0, 0); MAX_REGIONS],
     count: 0,
     index: 0,
     next: 0,
+});
+
+static FREE_LIST: SpinLock<FreeList> = SpinLock::new(FreeList {
+    frames: [0; MAX_FREE],
+    count: 0,
 });
 
 pub fn init() {
@@ -45,6 +56,18 @@ pub fn init() {
 }
 
 pub fn alloc_frame() -> Option<u64> {
+    {
+        let mut free = FREE_LIST.lock();
+        if free.count > 0 {
+            free.count -= 1;
+            let frame = free.frames[free.count];
+            unsafe {
+                core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize);
+            }
+            return Some(frame);
+        }
+    }
+
     let mut allocator = ALLOCATOR.lock();
 
     loop {
@@ -67,6 +90,15 @@ pub fn alloc_frame() -> Option<u64> {
             core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize);
         }
         return Some(frame);
+    }
+}
+
+pub fn free_frame(frame: u64) {
+    let mut free = FREE_LIST.lock();
+    if free.count < MAX_FREE {
+        let index = free.count;
+        free.count += 1;
+        free.frames[index] = frame;
     }
 }
 

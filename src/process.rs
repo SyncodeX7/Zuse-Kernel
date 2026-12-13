@@ -239,7 +239,7 @@ pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
     let (root, entry) = build(&image)?;
 
     let pid = CURRENT.load(Ordering::Acquire);
-    {
+    let old_root = {
         let mut table = PROCESSES.lock();
         let Some(process) = table
             .iter_mut()
@@ -248,8 +248,11 @@ pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
         else {
             return Err(());
         };
+        let old = process.root;
         process.root = root;
-    }
+        old
+    };
+    paging::free_space(old_root);
 
     paging::switch_user(root);
     Ok((entry, STACK_TOP - 16))
@@ -324,7 +327,15 @@ pub fn exit_current(code: i32) -> u64 {
     };
 
     if pid == MAIN_PID.load(Ordering::Acquire) {
+        let root = table[index].as_ref().unwrap().root;
+        let stack_top = table[index].as_ref().unwrap().stack_top;
         drop(table);
+        paging::free_space(root);
+        let mut frame = stack_top - KERNEL_STACK_SIZE as u64;
+        while frame < stack_top {
+            frames::free_frame(frame);
+            frame += 4096;
+        }
         MAIN_CODE.store(code, Ordering::Release);
         return_to_kernel();
     }
@@ -333,7 +344,17 @@ pub fn exit_current(code: i32) -> u64 {
         let process = table[index].as_mut().unwrap();
         process.state = State::Zombie;
         process.exit_code = code;
+        let root = process.root;
+        let stack_top = process.stack_top;
+        process.root = 0;
+        process.stack_top = 0;
         process.context = 0;
+        paging::free_space(root);
+        let mut frame = stack_top - KERNEL_STACK_SIZE as u64;
+        while frame < stack_top {
+            frames::free_frame(frame);
+            frame += 4096;
+        }
     }
 
     let parent = table[index].as_ref().unwrap().parent;
