@@ -82,6 +82,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         println!("paging: could not build page tables");
     }
 
+    mem::kernel_wx::apply();
+
     let guards = arch::x86_64::cpu::harden();
     match (guards.nx, guards.wp, guards.smep, guards.smap) {
         (true, true, true, true) => println!("cpu guards: nx, write-protect, smep, smap"),

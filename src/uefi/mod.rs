@@ -4,7 +4,7 @@ pub mod input;
 use alloc::string::String;
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 pub type Handle = *mut c_void;
 pub type Status = usize;
@@ -238,6 +238,8 @@ static CON_OUT: AtomicPtr<SimpleTextOutput> = AtomicPtr::new(null_mut());
 static CON_IN: AtomicPtr<SimpleTextInput> = AtomicPtr::new(null_mut());
 static BOOT_SERVICES: AtomicPtr<BootServices> = AtomicPtr::new(null_mut());
 static RUNTIME_SERVICES: AtomicPtr<RuntimeServices> = AtomicPtr::new(null_mut());
+static IMAGE_BASE: AtomicU64 = AtomicU64::new(0);
+static IMAGE_SIZE: AtomicU64 = AtomicU64::new(0);
 
 pub fn init(image: Handle, st: *mut SystemTable) {
     IMAGE_HANDLE.store(image, Ordering::Release);
@@ -246,6 +248,16 @@ pub fn init(image: Handle, st: *mut SystemTable) {
         CON_OUT.store((*st).con_out, Ordering::Release);
         BOOT_SERVICES.store((*st).boot_services, Ordering::Release);
         RUNTIME_SERVICES.store((*st).runtime_services, Ordering::Release);
+        let bs = (*st).boot_services;
+        if !bs.is_null() {
+            let mut ptr: *mut c_void = null_mut();
+            let status = ((*bs).handle_protocol)(image, &LOADED_IMAGE_GUID, &mut ptr);
+            if !is_error(status) && !ptr.is_null() {
+                let loaded = ptr as *const LoadedImage;
+                IMAGE_BASE.store((*loaded).image_base as u64, Ordering::Release);
+                IMAGE_SIZE.store((*loaded).image_size, Ordering::Release);
+            }
+        }
     }
 }
 
@@ -352,6 +364,16 @@ pub fn load_options() -> Option<String> {
         }
 
         if out.is_empty() { None } else { Some(out) }
+    }
+}
+
+pub fn loaded_image() -> Option<(u64, u64)> {
+    let base = IMAGE_BASE.load(Ordering::Acquire);
+    let size = IMAGE_SIZE.load(Ordering::Acquire);
+    if base == 0 || size == 0 {
+        None
+    } else {
+        Some((base, size))
     }
 }
 

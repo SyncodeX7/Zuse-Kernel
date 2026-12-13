@@ -1,5 +1,6 @@
 pub mod frames;
 pub mod heap;
+pub mod kernel_wx;
 pub mod map;
 pub mod paging;
 
