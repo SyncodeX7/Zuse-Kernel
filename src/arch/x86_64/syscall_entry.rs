@@ -10,11 +10,8 @@ const MSR_STAR: u32 = 0xc000_0081;
 const MSR_FMASK: u32 = 0xc000_0084;
 
 unsafe extern "C" {
-    static tramp_kernel_cr3: u64;
-    static tramp_kernel_rsp: u64;
     static __linux_syscall_entry_start: u8;
     static __linux_syscall_entry_end: u8;
-    fn isr_common();
     fn linux_syscall_entry();
 }
 

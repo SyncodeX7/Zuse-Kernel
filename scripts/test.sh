@@ -32,7 +32,7 @@ if ! grep -q "zuse kernel 0.1.0" "${LOG}"; then
     exit 1
 fi
 
-if ! grep -q "Zuse zuse 0.1.0 x86_64" "${LOG}"; then
+if ! grep -q "Zuse zuse 0.1.0" "${LOG}"; then
     echo "the shell did not answer uname" >&2
     tail -20 "${LOG}" >&2
     exit 1

@@ -14,6 +14,7 @@ use crate::vfs;
 const STACK_TOP: u64 = paging::USER_BASE + 0x0080_0000;
 const STACK_SIZE: u64 = 64 * 1024;
 const KERNEL_STACK_SIZE: usize = 16384;
+const MAX_FREE_STACKS: usize = 32;
 const MAX_PROCESSES: usize = 16;
 const FRAME_WORDS: u64 = 22;
 const CS_USER: u64 = 0x23;
@@ -72,8 +73,17 @@ struct Process {
     files: Files,
 }
 
+struct StackPool {
+    tops: [u64; MAX_FREE_STACKS],
+    count: usize,
+}
+
 static PROCESSES: SpinLock<[Option<Process>; MAX_PROCESSES]> =
     SpinLock::new([const { None }; MAX_PROCESSES]);
+static FREE_STACKS: SpinLock<StackPool> = SpinLock::new(StackPool {
+    tops: [0; MAX_FREE_STACKS],
+    count: 0,
+});
 static CURRENT: AtomicI32 = AtomicI32::new(0);
 static NEXT_PID: AtomicI32 = AtomicI32::new(1);
 static MAIN_PID: AtomicI32 = AtomicI32::new(0);
@@ -259,12 +269,34 @@ pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
 }
 
 fn alloc_kernel_stack() -> Option<u64> {
-    let layout = Layout::from_size_align(KERNEL_STACK_SIZE, 16).ok()?;
+    {
+        let mut pool = FREE_STACKS.lock();
+        if pool.count > 0 {
+            pool.count -= 1;
+            let top = pool.tops[pool.count];
+            let base = top - KERNEL_STACK_SIZE as u64;
+            unsafe {
+                core::ptr::write_bytes(base as *mut u8, 0, KERNEL_STACK_SIZE);
+            }
+            return Some(top);
+        }
+    }
+
+    let layout = Layout::from_size_align(KERNEL_STACK_SIZE, 4096).ok()?;
     let pointer = unsafe { alloc_zeroed(layout) };
     if pointer.is_null() {
         None
     } else {
         Some(pointer as u64 + KERNEL_STACK_SIZE as u64)
+    }
+}
+
+fn free_kernel_stack(top: u64) {
+    let mut pool = FREE_STACKS.lock();
+    if pool.count < MAX_FREE_STACKS {
+        let index = pool.count;
+        pool.tops[index] = top;
+        pool.count = index + 1;
     }
 }
 
@@ -331,11 +363,7 @@ pub fn exit_current(code: i32) -> u64 {
         let stack_top = table[index].as_ref().unwrap().stack_top;
         drop(table);
         paging::free_space(root);
-        let mut frame = stack_top - KERNEL_STACK_SIZE as u64;
-        while frame < stack_top {
-            frames::free_frame(frame);
-            frame += 4096;
-        }
+        free_kernel_stack(stack_top);
         MAIN_CODE.store(code, Ordering::Release);
         return_to_kernel();
     }
@@ -350,11 +378,7 @@ pub fn exit_current(code: i32) -> u64 {
         process.stack_top = 0;
         process.context = 0;
         paging::free_space(root);
-        let mut frame = stack_top - KERNEL_STACK_SIZE as u64;
-        while frame < stack_top {
-            frames::free_frame(frame);
-            frame += 4096;
-        }
+        free_kernel_stack(stack_top);
     }
 
     let parent = table[index].as_ref().unwrap().parent;
