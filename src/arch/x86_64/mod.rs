@@ -7,6 +7,7 @@ pub mod keyboard;
 pub mod pic;
 pub mod rtc;
 pub mod serial;
+pub mod syscall_entry;
 pub mod timer;
 pub mod trampoline;
 
@@ -18,6 +19,7 @@ pub fn init() {
     gdt::init();
     trampoline::init();
     idt::init();
+    syscall_entry::init();
     pic::init();
     timer::init();
     keyboard::init();
@@ -27,12 +29,21 @@ pub fn init() {
 }
 
 pub fn map_entry_pages(root: u64) -> bool {
-    gdt::map_into(root) && idt::map_into(root) && trampoline::map_into(root)
+    gdt::map_into(root)
+        && idt::map_into(root)
+        && trampoline::map_into(root)
+        && syscall_entry::map_into(root)
 }
 
 pub fn disable_interrupts() {
     unsafe {
         asm!("cli", options(nomem, nostack));
+    }
+}
+
+pub fn enable_interrupts() {
+    unsafe {
+        asm!("sti", options(nomem, nostack));
     }
 }
 

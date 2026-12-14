@@ -22,7 +22,7 @@ wait_for() {
 (
     wait_for "${LOG}" "zuse:/>"
     sleep 1
-    printf 'uname\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
+    printf 'uname\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
 ) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
@@ -64,6 +64,18 @@ fi
 
 if ! grep -q "exit status 7" "${LOG}"; then
     echo "the spawned program did not return its status" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "hello through the linux entry" "${LOG}"; then
+    echo "the linux syscall entry did not work" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "exit status 42" "${LOG}"; then
+    echo "the linux exit group did not return the right status" >&2
     tail -20 "${LOG}" >&2
     exit 1
 fi

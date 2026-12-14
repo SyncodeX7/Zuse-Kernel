@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 
 use crate::arch::x86_64::cpu::UserAccess;
 use crate::arch::x86_64::interrupts::Registers;
-use crate::arch::x86_64::{rtc, timer};
+use crate::arch::x86_64::io::{rdmsr, wrmsr};
+use crate::arch::x86_64::{enable_interrupts, rtc, timer};
 use crate::console;
 use crate::mem::paging;
 use crate::process;
@@ -56,6 +57,15 @@ const EISDIR: isize = -21;
 const EINVAL: isize = -22;
 const ENFILE: isize = -23;
 const ERANGE: isize = -34;
+const ENOSYS: isize = -38;
+
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
+
+const ARCH_SET_FS: u64 = 0x1001;
+const ARCH_SET_GS: u64 = 0x1002;
+const ARCH_GET_FS: u64 = 0x1003;
+const ARCH_GET_GS: u64 = 0x1004;
 
 pub fn handle(registers: &mut Registers) -> u64 {
     let number = registers.rax as usize;
@@ -171,6 +181,81 @@ pub fn handle(registers: &mut Registers) -> u64 {
 
     registers.rax = result as u64;
     0
+}
+
+pub fn handle_linux(registers: &mut Registers) -> u64 {
+    enable_interrupts();
+    let number = registers.rax as usize;
+
+    if number == SYS_EXIT || number == 231 {
+        return process::exit_current(registers.rdi as i32);
+    }
+
+    let result = match number {
+        0 => read(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        1 => write(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        2 => open(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        3 => close(registers.rdi as usize),
+        8 => lseek(
+            registers.rdi as usize,
+            registers.rsi as isize,
+            registers.rdx as usize,
+        ),
+        39 => process::current_pid() as isize,
+        63 => uname(registers.rdi as usize),
+        79 => getcwd(registers.rdi as usize, registers.rsi as usize),
+        80 => chdir(registers.rdi as usize),
+        83 => mkdir(registers.rdi as usize),
+        87 => unlink(registers.rdi as usize),
+        102 | 104 | 107 | 108 => 0,
+        110 => process::parent_pid() as isize,
+        158 => arch_prctl(registers),
+        218 => process::current_pid() as isize,
+        273 => 0,
+        334 => 0,
+        _ => ENOSYS,
+    };
+
+    registers.rax = result as u64;
+    0
+}
+
+fn arch_prctl(registers: &mut Registers) -> isize {
+    let code = registers.rdi;
+    let address = registers.rsi;
+    unsafe {
+        match code {
+            ARCH_SET_FS => {
+                wrmsr(MSR_FS_BASE, address);
+                0
+            }
+            ARCH_SET_GS => {
+                wrmsr(MSR_GS_BASE, address);
+                0
+            }
+            ARCH_GET_FS => {
+                registers.rsi = rdmsr(MSR_FS_BASE);
+                0
+            }
+            ARCH_GET_GS => {
+                registers.rsi = rdmsr(MSR_GS_BASE);
+                0
+            }
+            _ => EINVAL,
+        }
+    }
 }
 
 fn read(fd: usize, pointer: usize, count: usize) -> isize {

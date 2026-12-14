@@ -37,6 +37,10 @@ pub extern "sysv64" fn isr_dispatch(registers: *mut Registers) -> u64 {
         return crate::syscall::handle(registers);
     }
 
+    if vector == 0x81 {
+        return crate::syscall::handle_linux(registers);
+    }
+
     if vector >= 32 {
         match vector {
             32 => timer::tick(),

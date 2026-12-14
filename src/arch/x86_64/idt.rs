@@ -52,6 +52,7 @@ pub fn init() {
             (*table.add(vector)).set(*handler, 0x08, 0x8e, ist);
         }
         (*table.add(0x80)).set(trampoline_syscall as *const () as u64, 0x08, 0xef, 0);
+        (*table.add(0x81)).set(trampoline_int81 as *const () as u64, 0x08, 0xef, 0);
 
         let pointer = Pointer {
             limit: (size_of::<[Entry; 256]>() - 1) as u16,
@@ -64,6 +65,7 @@ pub fn init() {
 unsafe extern "C" {
     static trampoline_stub_table: [u64; 48];
     fn trampoline_syscall();
+    fn trampoline_int81();
 }
 
 pub fn map_into(root: u64) -> bool {

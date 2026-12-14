@@ -90,6 +90,13 @@ trampoline_syscall:
     push 0x80
     jmp trampoline_enter
 
+    .global trampoline_int81
+trampoline_int81:
+    cli
+    push 0
+    push 0x81
+    jmp trampoline_enter
+
     .global trampoline_nmi
 trampoline_nmi:
     iretq

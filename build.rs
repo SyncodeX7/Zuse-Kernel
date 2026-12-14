@@ -13,6 +13,7 @@ fn main() {
     println!("cargo:rerun-if-changed=user/link.ld");
     println!("cargo:rerun-if-changed=user/src/main.rs");
     println!("cargo:rerun-if-changed=user/src/bin/hello.rs");
+    println!("cargo:rerun-if-changed=user/src/bin/linux.rs");
     println!("cargo:rerun-if-changed=user/.cargo/config.toml");
 
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
@@ -32,7 +33,7 @@ fn main() {
         panic!("the init program failed to build");
     }
 
-    for name in ["init", "hello", "probe"] {
+    for name in ["init", "hello", "probe", "linux"] {
         let binary = target.join("x86_64-unknown-none/release").join(name);
         let data = fs::read(&binary).expect("could not read a user program");
         fs::write(out.join(format!("{name}.elf")), data).expect("could not stage a user program");

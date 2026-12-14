@@ -24,6 +24,7 @@ use uefi::{Handle, Status, SystemTable};
 static INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/init.elf"));
 static HELLO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello.elf"));
 static PROBE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/probe.elf"));
+static LINUX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linux.elf"));
 
 #[global_allocator]
 static ALLOCATOR: mem::heap::Heap = mem::heap::Heap::new();
@@ -108,6 +109,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let _ = fs.write("/", "bin/init", INIT);
     let _ = fs.write("/", "bin/hello", HELLO);
     let _ = fs.write("/", "bin/probe", PROBE);
+    let _ = fs.write("/", "bin/linux", LINUX);
 
     println!("starting init");
     match process::run_path("/bin/init") {
