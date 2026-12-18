@@ -30,6 +30,10 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - SMEP and SMAP when the cpu supports them, with explicit user-copy windows
 - a faulting user process dies alone instead of taking the kernel down
 - per-process page tables without the kernel direct map, entered through a small shared trampoline
+- verified boot, with the loader pinning the kernel digest before it runs
+- kernel text and rodata mapped read-only, and the rest of the image non-executable
+- page tables and kernel stacks reclaimed on exit and exec
+- a small Linux ABI entry through `syscall` and `int 0x81`
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
 
@@ -55,16 +59,27 @@ refuses it.
 
 That still leaves the loader itself and the firmware below it trusted. Inside
 the kernel, a user address space no longer carries the direct map: the only
-kernel pages it can address are the entry trampoline, the GDT, the TSS, and the
-IDT, all supervisor-only. The trampoline code page is read-only and executable,
-its data page is neither. An interrupt taken in ring 3 switches to the kernel
-page tables before it touches a kernel stack, and the return path swaps back
-through the same page. The kernel root mirrors the active user pml4 entry so
-syscalls can still read and write user memory through the usual checked copies.
+kernel pages it can address are the entry trampoline, the syscall stub, the
+GDT, the TSS, and the IDT, all supervisor-only. The trampoline code page is
+read-only and executable, its data page is neither. An interrupt taken in ring
+3 switches to the kernel page tables before it touches a kernel stack, and the
+return path swaps back through the same page. The kernel root mirrors the
+active user pml4 entry so syscalls can still read and write user memory through
+the usual checked copies.
 
-The next step is the same treatment for the kernel image itself, so text and
-rodata are read-only in the kernel view rather than sitting in the writable
-direct map.
+The kernel image itself gets the same treatment: text is read-only and
+executable, rodata is read-only, and data/bss are writable but never
+executable.
+
+## Linux ABI
+
+Linux syscall numbers are accepted through the `syscall` instruction, with
+`int 0x81` kept as a second entry for testing. The calls wired up so far are
+read, write, open, close, lseek, getpid, getppid, uname, getcwd, chdir, mkdir,
+unlink, arch_prctl, and exit/exit_group; a few compatibility calls return zero,
+and everything else returns `ENOSYS`. Programs still have to be static ELF64
+images built for this layout. There is no dynamic loader, fork, signals, pipes,
+or termios yet.
 
 
 ## Building
@@ -130,12 +145,12 @@ The image ends up at `build/esp.img`. The bootloader menu waits three seconds an
 ```
 src/main.rs            entry point and panic handler
 src/uefi/              firmware tables, console, keyboard, load options
-src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc, cpu guards
+src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc, cpu guards, syscall entry
 src/mem/               heap, frame allocator, memory map, page tables
 src/console/           native framebuffer and console switching
 src/elf.rs             ELF64 loader
 src/process.rs         process table, scheduler, and the ring-3 entry path
-src/syscall.rs         int 0x80 dispatch
+src/syscall.rs         syscall dispatch for int 0x80, int 0x81, and syscall
 src/vfs.rs             in-memory filesystem
 src/shell.rs           the in-kernel recovery shell
 user/                  the ring-3 init program and its own shell
