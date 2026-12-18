@@ -8,32 +8,32 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 
 ## What Works
 
-- booting through Zuse Bootloader
-- leaving UEFI boot services and owning the hardware directly
-- a GDT with kernel and user segments, a TSS, and an IDT
-- a 16 GiB identity direct map built from 2 MiB pages
-- a first-fit heap with splitting and coalescing
-- the native framebuffer console, with COM1 mirrored alongside it
+- Booting through Zuse Bootloader
+- Leaving UEFI boot services and owning the hardware directly
+- A GDT with kernel and user segments, a TSS, and an IDT
+- A 16 GiB identity direct map built from 2 MiB pages
+- A first-fit heap with splitting and coalescing
+- The native framebuffer console, with COM1 mirrored alongside it
 - PIC remapping, a 100 Hz PIT, PS/2 keyboard input, and the RTC
-- an in-memory filesystem with directories and files
-- an ELF64 loader and ring-3 user programs
-- a syscall interface for files, the console, time, processes, and exit
-- a process table with parent/child links and remembered exit codes
-- separate address spaces and kernel stacks for every process
-- a round-robin scheduler driven by the timer interrupt
-- a user shell with common file and system commands
-- running programs from the filesystem, with their exit status returned to the parent
-- replacing a running image in place with `exec`
-- a small `/bin/hello` program used to exercise spawning
-- no-execute and write-xor-execute for user code, data, and stack
-- a guard page below every user stack
+- An in-memory filesystem with directories and files
+- An ELF64 loader and ring-3 user programs
+- A syscall interface for files, the console, time, processes, and exit
+- A process table with parent/child links and remembered exit codes
+- Separate address spaces and kernel stacks for every process
+- A round-robin scheduler driven by the timer interrupt
+- A user shell with common file and system commands
+- Running programs from the filesystem, with their exit status returned to the parent
+- Replacing a running image in place with `exec`
+- A small `/bin/hello` program used to exercise spawning
+- No-execute and write-xor-execute for user code, data, and stack
+- A guard page below every user stack
 - SMEP and SMAP when the cpu supports them, with explicit user-copy windows
-- a faulting user process dies alone instead of taking the kernel down
-- per-process page tables without the kernel direct map, entered through a small shared trampoline
-- verified boot, with the loader pinning the kernel digest before it runs
-- kernel text and rodata mapped read-only, and the rest of the image non-executable
-- page tables and kernel stacks reclaimed on exit and exec
-- a small Linux ABI entry through `syscall` and `int 0x81`
+- A faulting user process dies alone instead of taking the kernel down
+- Per-process page tables without the kernel direct map, entered through a small shared trampoline
+- Verified boot, with the loader pinning the kernel digest before it runs
+- Kernel text and rodata mapped read-only, and the rest of the image non-executable
+- Page tables and kernel stacks reclaimed on exit and exec
+- A small Linux ABI entry through `syscall` and `int 0x81`
 
 Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
 
