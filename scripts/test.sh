@@ -68,6 +68,12 @@ if ! grep -q "exit status 7" "${LOG}"; then
     exit 1
 fi
 
+if ! grep -q "hello through the syscall instruction" "${LOG}"; then
+    echo "the syscall instruction did not work" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
 if ! grep -q "hello through the linux entry" "${LOG}"; then
     echo "the linux syscall entry did not work" >&2
     tail -20 "${LOG}" >&2

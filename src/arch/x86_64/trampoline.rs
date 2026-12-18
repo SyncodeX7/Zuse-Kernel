@@ -212,6 +212,19 @@ scratch_rdi:
     .quad 0
 scratch_rcx:
     .quad 0
+    .p2align 3
+    .global tramp_syscall_rax
+tramp_syscall_rax:
+    .quad 0
+    .global tramp_syscall_rsp
+tramp_syscall_rsp:
+    .quad 0
+    .global tramp_syscall_rcx
+tramp_syscall_rcx:
+    .quad 0
+    .global tramp_syscall_r11
+tramp_syscall_r11:
+    .quad 0
     .p2align 12
     .global __trampoline_data_end
 __trampoline_data_end:
