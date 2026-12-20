@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD:-${ROOT}/build}"
 IMAGE="${BUILD}/esp.img"
+ISO="${ISO:-}"
 OVMF_CODE=""
 OVMF_VARS=""
 
@@ -36,7 +37,12 @@ if [[ -z "${OVMF_CODE}" ]]; then
     exit 1
 fi
 
-if [[ ! -f "${IMAGE}" ]]; then
+if [[ -n "${ISO}" && ! -f "${ISO}" ]]; then
+    echo "iso image is missing: ${ISO}" >&2
+    exit 1
+fi
+
+if [[ -z "${ISO}" && ! -f "${IMAGE}" ]]; then
     echo "disk image is missing: ${IMAGE}" >&2
     exit 1
 fi
@@ -45,9 +51,19 @@ ARGS=(
     -machine q35
     -m 512
     -net none
-    -drive "if=none,id=esp,file=${IMAGE},format=raw"
-    -device virtio-blk-pci,drive=esp
 )
+
+if [[ -n "${ISO}" ]]; then
+    ARGS+=(
+        -drive "if=none,id=cdrom,file=${ISO},format=raw"
+        -device ide-cd,drive=cdrom
+    )
+else
+    ARGS+=(
+        -drive "if=none,id=esp,file=${IMAGE},format=raw"
+        -device virtio-blk-pci,drive=esp
+    )
+fi
 
 if [[ -e /dev/kvm ]] && [[ -w /dev/kvm ]]; then
     ARGS+=(-enable-kvm -cpu host)

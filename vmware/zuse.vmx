@@ -1,0 +1,45 @@
+.encoding = "UTF-8"
+config.version = "8"
+virtualHW.version = "21"
+displayName = "Zuse"
+guestOS = "other-64"
+firmware = "efi"
+
+numvcpus = "1"
+cpuid.coresPerSocket = "1"
+memsize = "512"
+
+pciBridge0.present = "TRUE"
+pciBridge4.present = "TRUE"
+pciBridge4.virtualDev = "pcieRootPort"
+pciBridge4.functions = "8"
+
+hpet0.present = "TRUE"
+vmci0.present = "TRUE"
+
+sata0.present = "TRUE"
+sata0:0.present = "TRUE"
+sata0:0.fileName = "zuse.vmdk"
+sata0:0.deviceType = "disk"
+
+usb.present = "TRUE"
+usb_xhci.present = "TRUE"
+
+ehci.present = "FALSE"
+
+keyboard.vusb.enable = "TRUE"
+mouse.vusb.enable = "FALSE"
+
+sound.present = "FALSE"
+floppy0.present = "FALSE"
+
+serial0.present = "TRUE"
+serial0.fileType = "file"
+serial0.fileName = "serial.log"
+serial0.tryNoRxLoss = "TRUE"
+
+svga.present = "TRUE"
+svga.autodetect = "TRUE"
+
+vmxstats.filename = "zuse.scoreboard"
+uuid.action = "create"

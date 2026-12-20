@@ -104,9 +104,11 @@ The build calls `make` in the bootloader directory, so its output does not have 
 Install the usual tools on Arch:
 
 ```
-sudo pacman -S rustup nasm lld qemu-system-x86 edk2-ovmf dosfstools mtools
+sudo pacman -S rustup nasm lld qemu-system-x86 edk2-ovmf dosfstools mtools xorriso
 rustup target add x86_64-unknown-uefi x86_64-unknown-none
 ```
+
+The image scripts also use `sfdisk`, `qemu-img`, `xorriso`, and `python3`.
 
 Build the kernel only:
 
@@ -114,7 +116,7 @@ Build the kernel only:
 make kernel
 ```
 
-Build a 64 MiB FAT image with the bootloader, kernel, and loader config:
+Build a 64 MiB GPT disk with an EFI System Partition holding the bootloader, kernel, and loader config:
 
 ```
 make image
@@ -140,6 +142,30 @@ make test
 
 The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Zuse\KERNEL.EFI`.
 
+## ISO And VMware
+
+Build a bootable UEFI ISO:
+
+```
+make iso
+```
+
+It lands at `build/zuse.iso`. `make run-iso` boots it in QEMU and `make headless-iso` does the same on the serial port.
+
+Build a VMware VM bundle:
+
+```
+make vmware
+```
+
+That writes `build/zuse-vmware.zip`. Unzip it and open `zuse.vmx` in VMware Workstation. The VM is set to EFI, one CPU, 512 MiB, a SATA disk, and COM1 logging to `serial.log`. It boots the same GPT disk as QEMU. This was checked with VMware Workstation 26.0.1; `make test-vmware` runs the same boot check headlessly through `vmrun` when it is installed.
+
+Build both release artifacts together:
+
+```
+make release
+```
+
 ## Layout
 
 ```
@@ -155,7 +181,7 @@ src/vfs.rs             in-memory filesystem
 src/shell.rs           the in-kernel recovery shell
 user/                  the ring-3 init program and its own shell
 boot/                  loader configuration copied into the image
-scripts/               image and QEMU helpers
+scripts/               image, ISO, VMware, and QEMU helpers
 ```
 ## Trying Out
 I've provided both a VMware disk image (.vmdk) and a .iso file as releases for anyone who wants to try out Zuse. Thanks! :) By the way, this project is still VERY MUCH work in progress. I expect it to take at least a few more years to become at least partially "usable"
