@@ -157,6 +157,8 @@ user/                  the ring-3 init program and its own shell
 boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers
 ```
+## Trying Out
+I've provided both a VMware disk image (.vmdk) and a .iso file as releases for anyone who wants to try out Zuse. Thanks! :)
 
 ## License
 
