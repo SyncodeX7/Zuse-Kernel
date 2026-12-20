@@ -11,6 +11,7 @@ KERNEL="${ROOT}/target/${TARGET}/${PROFILE}/zuse.efi"
 LOADER="${BOOTLOADER}/build/BOOTX64.EFI"
 ESP="${BUILD}/esp"
 IMAGE="${BUILD}/esp.img"
+ESP_OFFSET=1048576
 
 if [[ ! -f "${KERNEL}" ]]; then
     echo "kernel is not built: ${KERNEL}" >&2
@@ -42,7 +43,8 @@ cp "${ROOT}/boot/loader.conf" "${ESP}/loader/loader.conf"
 cp "${ROOT}/boot/zuse.conf" "${ESP}/loader/entries/zuse.conf"
 
 dd if=/dev/zero of="${IMAGE}" bs=1M count=64 status=none
-mkfs.vfat -F 32 -n ZUSE "${IMAGE}" >/dev/null
-mcopy -i "${IMAGE}" -s "${ESP}"/* ::/
+printf 'label: gpt\ntype=U,bootable\n' | sfdisk "${IMAGE}" >/dev/null
+mkfs.vfat -F 32 -n ZUSE --offset=2048 "${IMAGE}" >/dev/null
+mcopy -i "${IMAGE}@@${ESP_OFFSET}" -s "${ESP}"/* ::/
 
 echo "wrote ${IMAGE}"

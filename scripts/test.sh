@@ -126,9 +126,9 @@ TAMPER="${BUILD}/tamper"
 rm -rf "${TAMPER}"
 mkdir -p "${TAMPER}/staging"
 cp "${BUILD}/esp.img" "${TAMPER}/esp.img"
-mcopy -i "${TAMPER}/esp.img" ::/EFI/Zuse/KERNEL.EFI "${TAMPER}/staging/KERNEL.EFI"
+mcopy -i "${TAMPER}/esp.img@@1048576" ::/EFI/Zuse/KERNEL.EFI "${TAMPER}/staging/KERNEL.EFI"
 printf 'x' >> "${TAMPER}/staging/KERNEL.EFI"
-mcopy -o -i "${TAMPER}/esp.img" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Zuse/KERNEL.EFI
+mcopy -o -i "${TAMPER}/esp.img@@1048576" "${TAMPER}/staging/KERNEL.EFI" ::/EFI/Zuse/KERNEL.EFI
 
 rm -f "${BUILD}/tamper.log"
 
