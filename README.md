@@ -158,7 +158,7 @@ boot/                  loader configuration copied into the image
 scripts/               image and QEMU helpers
 ```
 ## Trying Out
-I've provided both a VMware disk image (.vmdk) and a .iso file as releases for anyone who wants to try out Zuse. Thanks! :)
+I've provided both a VMware disk image (.vmdk) and a .iso file as releases for anyone who wants to try out Zuse. Thanks! :) By the way, this project is still VERY MUCH work in progress. I expect it to take at least a few more years to become at least partially "usable"
 
 ## License
 
