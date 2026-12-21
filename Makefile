@@ -3,7 +3,7 @@ MAKE ?= make
 BUILD ?= build
 TARGET ?= x86_64-unknown-uefi
 PROFILE ?= release
-BOOTLOADER ?= ../Zuse Bootloader
+BOOTLOADER ?= ../Zuse-Bootloader
 
 .PHONY: all kernel bootloader image iso vmware run headless run-iso headless-iso test test-vmware clean release
 
