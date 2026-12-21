@@ -22,7 +22,7 @@ wait_for() {
 (
     wait_for "${LOG}" "zuse:/>"
     sleep 1
-    printf 'uname\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
+    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
 ) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
@@ -34,6 +34,18 @@ fi
 
 if ! grep -q "Zuse zuse 0.1.1" "${LOG}"; then
     echo "the shell did not answer uname" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "user@zuse" "${LOG}"; then
+    echo "neofetch did not run" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "OS: Zuse 0.1.1" "${LOG}"; then
+    echo "neofetch did not report the version" >&2
     tail -20 "${LOG}" >&2
     exit 1
 fi

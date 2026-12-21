@@ -34,6 +34,14 @@ const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
 const SYS_PS: usize = 1008;
 
+const NEOFETCH_ART: &str = r#"
+ _____   _   _  ____  _____
+|__  /  | | | |/ ___|| ____|
+  / /   | | | |\___ \|  _|
+ / /_   | |_| | ___) | |___
+/____|   \___/ |____/|_____|
+"#;
+
 fn syscall1(number: usize, first: usize) -> isize {
     let result: isize;
     unsafe {
@@ -217,6 +225,7 @@ fn run(line: &str) -> bool {
         "help" => {
             puts("help              show this text\n");
             puts("echo <text>       print text back\n");
+            puts("neofetch          show system information\n");
             puts("uname             system name and version\n");
             puts("pid               print the process id\n");
             puts("ppid              print the parent process id\n");
@@ -241,6 +250,31 @@ fn run(line: &str) -> bool {
         }
         "echo" => {
             puts(rest_after(line, "echo"));
+            puts("\n");
+        }
+        "neofetch" => {
+            puts(NEOFETCH_ART);
+            puts("\n");
+            puts("        user@zuse\n");
+            puts("        OS: Zuse 0.1.1\n");
+            puts("        Kernel: zuse\n");
+            puts("        Shell: zuse-shell\n");
+            puts("        Terminal: framebuffer\n");
+            let total = syscall1(SYS_UPTIME, 0) as u64 / 1000;
+            puts("        Uptime: ");
+            print_uint(total / 3600);
+            puts(":");
+            let minutes = total % 3600 / 60;
+            if minutes < 10 {
+                puts("0");
+            }
+            print_uint(minutes);
+            puts(":");
+            let seconds = total % 60;
+            if seconds < 10 {
+                puts("0");
+            }
+            print_uint(seconds);
             puts("\n");
         }
         "uname" => {

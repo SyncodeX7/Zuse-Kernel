@@ -6,6 +6,14 @@ use crate::vfs::{Error, FileSystem, Kind};
 
 const MAX_LINE: usize = 256;
 
+const NEOFETCH_ART: &str = r#"
+ _____   _   _  ____  _____
+|__  /  | | | |/ ___|| ____|
+  / /   | | | |\___ \|  _|
+ / /_   | |_| | ___) | |___
+/____|   \___/ |____/|_____|
+"#;
+
 pub fn run(fs: &FileSystem) -> ! {
     println!();
     println!("type help for a list of commands");
@@ -61,6 +69,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
         "help" => {
             println!("help              show this text");
             println!("echo <text>       print text back");
+            println!("neofetch          show system information");
             println!("uname             system name and version");
             println!("cpu               processor vendor and model");
             println!("mem               heap and firmware memory report");
@@ -87,6 +96,22 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
         "echo" => {
             let rest = line.strip_prefix("echo").unwrap_or("").trim_start();
             println!("{}", rest);
+        }
+        "neofetch" => {
+            println!("{}", NEOFETCH_ART);
+            println!();
+            println!("        user@zuse");
+            println!("        OS: Zuse 0.1.1");
+            println!("        Kernel: zuse");
+            println!("        Shell: zuse-shell");
+            println!("        Terminal: framebuffer");
+            let total = timer::uptime_ms() / 1000;
+            println!(
+                "        Uptime: {}:{:02}:{:02}",
+                total / 3600,
+                total % 3600 / 60,
+                total % 60
+            );
         }
         "uname" => println!("Zuse zuse 0.1.1 x86_64"),
         "cpu" => {
