@@ -520,7 +520,7 @@ fn unlink(pointer: usize) -> isize {
 
 fn uname(pointer: usize) -> isize {
     let mut out = [0u8; 390];
-    let fields: [&[u8]; 6] = [b"Zuse", b"zuse", b"0.1.0", b"0.1.0", b"x86_64", b""];
+    let fields: [&[u8]; 6] = [b"Zuse", b"zuse", b"0.1.1", b"0.1.1", b"x86_64", b""];
     for (index, field) in fields.iter().enumerate() {
         let base = index * 65;
         let count = field.len().min(64);

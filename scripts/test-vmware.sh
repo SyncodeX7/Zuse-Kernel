@@ -41,7 +41,7 @@ for ((i = 0; i < 120; i++)); do
     sleep 0.5
 done
 
-for expected in "zuse kernel 0.1.0" "cpu guards" "zuse user shell" "zuse:/>"; do
+for expected in "zuse kernel 0.1.1" "cpu guards" "display:" "zuse user shell" "zuse:/>"; do
     if ! grep -aq -- "${expected}" "${LOG}" 2>/dev/null; then
         echo "the vmware vm did not reach the shell" >&2
         tail -20 "${LOG}" >&2

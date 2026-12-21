@@ -88,7 +88,7 @@ fn execute(fs: &FileSystem, cwd: &mut String, line: &str) {
             let rest = line.strip_prefix("echo").unwrap_or("").trim_start();
             println!("{}", rest);
         }
-        "uname" => println!("Zuse zuse 0.1.0 x86_64"),
+        "uname" => println!("Zuse zuse 0.1.1 x86_64"),
         "cpu" => {
             let vendor_bytes = cpu::vendor();
             let vendor = core::str::from_utf8(&vendor_bytes).unwrap_or("unknown");

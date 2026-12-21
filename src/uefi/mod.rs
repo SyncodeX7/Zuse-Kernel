@@ -83,9 +83,8 @@ pub struct GraphicsOutputModeInfo {
 pub struct GraphicsOutputMode {
     pub max_mode: u32,
     pub mode: u32,
-    pub info_size: usize,
     pub info: *mut GraphicsOutputModeInfo,
-    pub size_of_info: usize,
+    pub info_size: usize,
     pub frame_buffer_base: u64,
     pub frame_buffer_size: usize,
 }
