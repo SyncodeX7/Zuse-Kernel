@@ -6,6 +6,12 @@ Named after Konrad Zuse, who built the Z3, the first programmable, fully automat
 
 Zuse boots as a UEFI application, takes over the machine, sets up its own page tables and interrupt handlers, and starts a small init program in ring 3. That init is a shell: it reads commands from the keyboard or serial port and talks to the kernel through `int 0x80`. If it exits, the kernel drops back to a built-in recovery shell.
 
+## Demo
+
+[![Zuse demo](docs/demo.png)](docs/demo.mp4)
+
+[Watch the demo video](docs/demo.mp4). It covers booting through the loader, the shell, neofetch, process listing, the Linux syscall entry, the guard-page test, filesystem writes, and the recovery shell.
+
 ## What Works
 
 - Booting through Zuse Bootloader
