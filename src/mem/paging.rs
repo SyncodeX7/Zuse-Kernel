@@ -24,7 +24,11 @@ static KERNEL: AtomicU64 = AtomicU64::new(0);
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 
 pub const USER_BASE: u64 = 0x0000_4000_0000_0000;
-pub const USER_TOP: u64 = USER_BASE + 0x0100_0000;
+pub const USER_TOP: u64 = USER_BASE + 0x2000_0000;
+pub const USER_STACK_SIZE: u64 = 0x0040_0000;
+pub const USER_STACK_TOP: u64 = USER_TOP;
+pub const USER_MMAP_BASE: u64 = USER_BASE + 0x1000_0000;
+pub const USER_MMAP_LIMIT: u64 = USER_STACK_TOP - USER_STACK_SIZE - 0x0010_0000;
 const USER_INDEX: usize = (USER_BASE >> 39) as usize & 0x1ff;
 
 pub fn direct_gib() -> u64 {
@@ -227,8 +231,98 @@ pub fn unmap_page_in(root: u64, virt: u64) -> bool {
     true
 }
 
+pub fn take_page_in(root: u64, virt: u64) -> Option<u64> {
+    if root == 0 {
+        return None;
+    }
+
+    let mut table = root;
+    for level in 0..3 {
+        let bits = 39 - level * 9;
+        let index = ((virt >> bits) & 0x1ff) as usize;
+        let value = unsafe { *entry(table, index) };
+        if value & PRESENT == 0 || (level == 2 && value & HUGE != 0) {
+            return None;
+        }
+        table = value & ADDRESS;
+    }
+
+    let index = ((virt >> 12) & 0x1ff) as usize;
+    let slot = unsafe { entry(table, index) };
+    let value = unsafe { *slot };
+    if value & PRESENT == 0 {
+        return None;
+    }
+    unsafe {
+        *slot = 0;
+        asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+    }
+    Some(value & ADDRESS)
+}
+
+pub fn protect_page_in(root: u64, virt: u64, flags: u64) -> bool {
+    if root == 0 {
+        return false;
+    }
+
+    let mut table = root;
+    for level in 0..3 {
+        let bits = 39 - level * 9;
+        let index = ((virt >> bits) & 0x1ff) as usize;
+        let value = unsafe { *entry(table, index) };
+        if value & PRESENT == 0 || (level == 2 && value & HUGE != 0) {
+            return false;
+        }
+        table = value & ADDRESS;
+    }
+
+    let index = ((virt >> 12) & 0x1ff) as usize;
+    let slot = unsafe { entry(table, index) };
+    let value = unsafe { *slot };
+    if value & PRESENT == 0 {
+        return false;
+    }
+    unsafe {
+        *slot = (value & ADDRESS) | flags;
+        asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+    }
+    true
+}
+
 pub fn translate(virt: u64) -> Option<u64> {
     translate_in(CURRENT.load(Ordering::Acquire), virt)
+}
+
+pub fn translate_user(virt: u64) -> Option<u64> {
+    translate_user_in(CURRENT.load(Ordering::Acquire), virt)
+}
+
+pub fn translate_user_in(root: u64, virt: u64) -> Option<u64> {
+    if root == 0 {
+        return None;
+    }
+
+    let mut table = root;
+    for level in 0..3 {
+        let bits = 39 - level * 9;
+        let index = ((virt >> bits) & 0x1ff) as usize;
+        let value = unsafe { *entry(table, index) };
+        if value & PRESENT == 0 || value & USER == 0 {
+            return None;
+        }
+        if level == 2 && value & HUGE != 0 {
+            return None;
+        }
+        table = value & ADDRESS;
+    }
+
+    let index = ((virt >> 12) & 0x1ff) as usize;
+    let value = unsafe { *entry(table, index) };
+    if value & PRESENT == 0 || value & USER == 0 {
+        None
+    } else {
+        Some((value & ADDRESS) + (virt & (PAGE - 1)))
+    }
 }
 
 pub fn translate_in(root: u64, virt: u64) -> Option<u64> {

@@ -34,6 +34,93 @@ const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
 const SYS_PS: usize = 1008;
 const SYS_WAIT: usize = 1009;
+const SYS_SPAWN_ARGS: usize = 1010;
+const MAX_ARGS: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Arg {
+    start: usize,
+    len: usize,
+}
+
+fn tokenize(input: &str, storage: &mut [u8], args: &mut [Arg; MAX_ARGS]) -> usize {
+    let bytes = input.as_bytes();
+    let capacity = storage.len().saturating_sub(1);
+    let mut index = 0usize;
+    let mut out = 0usize;
+    let mut count = 0usize;
+
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || count >= MAX_ARGS {
+            break;
+        }
+        let start = out;
+        let mut quote = 0u8;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if quote != 0 {
+                if byte == quote {
+                    quote = 0;
+                    index += 1;
+                    continue;
+                }
+                if byte == b'\\' && quote == b'"' && index + 1 < bytes.len() {
+                    index += 1;
+                    if out < capacity {
+                        storage[out] = bytes[index];
+                        out += 1;
+                    }
+                    index += 1;
+                    continue;
+                }
+                if out < capacity {
+                    storage[out] = byte;
+                    out += 1;
+                }
+                index += 1;
+                continue;
+            }
+            if byte == b'\'' || byte == b'"' {
+                quote = byte;
+                index += 1;
+                continue;
+            }
+            if byte == b'\\' && index + 1 < bytes.len() {
+                index += 1;
+                if out < capacity {
+                    storage[out] = bytes[index];
+                    out += 1;
+                }
+                index += 1;
+                continue;
+            }
+            if byte.is_ascii_whitespace() {
+                break;
+            }
+            if out < capacity {
+                storage[out] = byte;
+                out += 1;
+            }
+            index += 1;
+        }
+        args[count] = Arg {
+            start,
+            len: out - start,
+        };
+        count += 1;
+        if out < storage.len() {
+            storage[out] = 0;
+            out += 1;
+        }
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+    }
+    count
+}
 
 const NEOFETCH_ART: &str = r#"
  _____   _   _  ____  _____
@@ -234,6 +321,7 @@ fn run(line: &str) -> bool {
             puts("uptime            time since boot\n");
             puts("sleep <seconds>   wait for a while\n");
             puts("run <path> [&]    run another program\n");
+            puts("python [args]     run python\n");
             puts("wait [pid]        wait for a child to exit\n");
             puts("exec <path>       replace this shell with a program\n");
             puts("date              read the hardware clock\n");
@@ -347,6 +435,47 @@ fn run(line: &str) -> bool {
                 puts("run: cannot load ");
                 puts(text);
                 puts("\n");
+            } else if background {
+                puts("started pid ");
+                print_uint(pid as u64);
+                puts("\n");
+            } else {
+                let code = syscall1(SYS_WAIT, pid as usize);
+                puts("exit status ");
+                print_uint(code as u64);
+                puts("\n");
+            }
+        }
+        "python" => {
+            let mut storage = [0u8; MAX_LINE];
+            let mut argv = [Arg { start: 0, len: 0 }; MAX_ARGS];
+            let count = tokenize(line, &mut storage, &mut argv);
+            let mut used = count;
+            let mut background = false;
+            if used > 0 {
+                let last = argv[used - 1];
+                if last.len == 1 && storage[last.start] == b'&' {
+                    background = true;
+                    used -= 1;
+                }
+            }
+            if used == 0 {
+                return true;
+            }
+            let mut pointers = [0usize; MAX_ARGS + 1];
+            for index in 0..used {
+                pointers[index] = storage.as_ptr() as usize + argv[index].start;
+            }
+            pointers[used] = 0;
+            let path = prepare(&mut path_buffer, "/bin/python");
+            let pid = syscall3(
+                SYS_SPAWN_ARGS,
+                path.as_ptr() as usize,
+                pointers.as_ptr() as usize,
+                0,
+            );
+            if pid < 0 {
+                puts("python: cannot load /bin/python\n");
             } else if background {
                 puts("started pid ");
                 print_uint(pid as u64);

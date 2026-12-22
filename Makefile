@@ -5,7 +5,7 @@ TARGET ?= x86_64-unknown-uefi
 PROFILE ?= release
 BOOTLOADER ?= ../Zuse-Bootloader
 
-.PHONY: all kernel bootloader image iso vmware run headless run-iso headless-iso test test-vmware clean release
+.PHONY: all kernel bootloader image iso vmware run headless run-iso headless-iso test test-vmware clean release python
 
 all: image
 
@@ -14,6 +14,9 @@ kernel:
 
 bootloader:
 	$(MAKE) -C $(BOOTLOADER)
+
+python:
+	BUILD=$(abspath $(BUILD)) ./scripts/build-python.sh
 
 image: kernel
 	BUILD=$(abspath $(BUILD)) TARGET=$(TARGET) PROFILE=$(PROFILE) BOOTLOADER=$(abspath $(BOOTLOADER)) ./scripts/mkimage.sh

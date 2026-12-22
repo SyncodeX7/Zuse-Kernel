@@ -39,6 +39,10 @@ rm -rf "${ESP}"
 mkdir -p "${ESP}/EFI/BOOT" "${ESP}/EFI/Zuse" "${ESP}/loader/entries"
 cp "${LOADER}" "${ESP}/EFI/BOOT/BOOTX64.EFI"
 cp "${KERNEL}" "${ESP}/EFI/Zuse/KERNEL.EFI"
+if [[ -f "${BUILD}/python.elf" ]]; then
+    cp "${BUILD}/python.elf" "${ESP}/EFI/Zuse/PYTHON.ELF"
+    printf '\003' | dd of="${ESP}/EFI/Zuse/PYTHON.ELF" bs=1 seek=7 conv=notrunc status=none
+fi
 cp "${ROOT}/boot/loader.conf" "${ESP}/loader/loader.conf"
 cp "${ROOT}/boot/zuse.conf" "${ESP}/loader/entries/zuse.conf"
 

@@ -11,6 +11,7 @@ mod console;
 mod elf;
 mod mem;
 mod process;
+mod random;
 mod shell;
 mod sync;
 mod syscall;
@@ -46,6 +47,12 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
             println!("heap setup failed: {:#x}", status);
             uefi::reset();
         }
+    }
+
+    let python = uefi::fs::load_file("EFI\\Zuse\\PYTHON.ELF");
+    match python {
+        Some(image) => println!("python: {} KiB staged", image.len() / 1024),
+        None => println!("python: not staged"),
     }
 
     match uefi::load_options() {
@@ -110,6 +117,9 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let _ = fs.write("/", "bin/hello", HELLO);
     let _ = fs.write("/", "bin/probe", PROBE);
     let _ = fs.write("/", "bin/linux", LINUX);
+    if let Some(image) = python {
+        let _ = fs.add_static("/", "bin/python", image);
+    }
 
     println!("starting init");
     match process::run_path("/bin/init") {

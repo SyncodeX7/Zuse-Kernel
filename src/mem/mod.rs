@@ -3,6 +3,7 @@ pub mod heap;
 pub mod kernel_wx;
 pub mod map;
 pub mod paging;
+pub mod user;
 
 pub fn report() {
     println!(

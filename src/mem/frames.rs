@@ -2,7 +2,6 @@ use crate::sync::SpinLock;
 
 const PAGE_SIZE: u64 = 4096;
 const MAX_REGIONS: usize = 64;
-const MAX_FREE: usize = 4096;
 const LOW_MEMORY: u64 = 0x10_0000;
 
 struct Allocator {
@@ -13,8 +12,7 @@ struct Allocator {
 }
 
 struct FreeList {
-    frames: [u64; MAX_FREE],
-    count: usize,
+    head: u64,
 }
 
 static ALLOCATOR: SpinLock<Allocator> = SpinLock::new(Allocator {
@@ -24,10 +22,7 @@ static ALLOCATOR: SpinLock<Allocator> = SpinLock::new(Allocator {
     next: 0,
 });
 
-static FREE_LIST: SpinLock<FreeList> = SpinLock::new(FreeList {
-    frames: [0; MAX_FREE],
-    count: 0,
-});
+static FREE_LIST: SpinLock<FreeList> = SpinLock::new(FreeList { head: 0 });
 
 pub fn init() {
     let mut allocator = ALLOCATOR.lock();
@@ -58,9 +53,11 @@ pub fn init() {
 pub fn alloc_frame() -> Option<u64> {
     {
         let mut free = FREE_LIST.lock();
-        if free.count > 0 {
-            free.count -= 1;
-            let frame = free.frames[free.count];
+        if free.head != 0 {
+            let frame = free.head;
+            let next = unsafe { *(frame as *const u64) };
+            free.head = next;
+            drop(free);
             unsafe {
                 core::ptr::write_bytes(frame as *mut u8, 0, PAGE_SIZE as usize);
             }
@@ -94,12 +91,14 @@ pub fn alloc_frame() -> Option<u64> {
 }
 
 pub fn free_frame(frame: u64) {
-    let mut free = FREE_LIST.lock();
-    if free.count < MAX_FREE {
-        let index = free.count;
-        free.count += 1;
-        free.frames[index] = frame;
+    if frame == 0 {
+        return;
     }
+    let mut free = FREE_LIST.lock();
+    unsafe {
+        *(frame as *mut u64) = free.head;
+    }
+    free.head = frame;
 }
 
 pub fn stats() -> (u64, usize) {

@@ -22,9 +22,13 @@ wait_for() {
 (
     wait_for "${LOG}" "zuse:/>"
     sleep 1
-    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/hello &\nsleep 1\nwait\nwait 999\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
-    sleep 3
-) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
+    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/hello &\nsleep 1\nwait\nwait 999\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\n'
+    if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
+        printf 'python -V\npython -c '\''print("python says hello from zuse", 1+1)'\''\n'
+    fi
+    printf 'exit\nmem\nuname\n'
+    sleep 8
+) | timeout 120 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
 if ! grep -q "zuse kernel 0.1.1" "${LOG}"; then
     echo "the kernel did not start" >&2
@@ -168,6 +172,26 @@ if ! grep -q "hello from the fs" "${LOG}"; then
     echo "writing and reading a file failed" >&2
     tail -20 "${LOG}" >&2
     exit 1
+fi
+
+if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
+    if ! grep -q "RustPython 0.6.1" "${LOG}"; then
+        echo "python did not start" >&2
+        tail -30 "${LOG}" >&2
+        exit 1
+    fi
+
+    if ! grep -q "python says hello from zuse 2" "${LOG}"; then
+        echo "python did not run the test program" >&2
+        tail -30 "${LOG}" >&2
+        exit 1
+    fi
+
+    if ! grep -q "exit status 0" "${LOG}"; then
+        echo "python did not exit cleanly" >&2
+        tail -30 "${LOG}" >&2
+        exit 1
+    fi
 fi
 
 TAMPER="${BUILD}/tamper"

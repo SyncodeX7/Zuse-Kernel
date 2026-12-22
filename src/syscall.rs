@@ -4,11 +4,11 @@ use alloc::vec::Vec;
 
 use crate::arch::x86_64::cpu::UserAccess;
 use crate::arch::x86_64::interrupts::Registers;
-use crate::arch::x86_64::io::{rdmsr, wrmsr};
 use crate::arch::x86_64::{enable_interrupts, rtc, timer};
 use crate::console;
-use crate::mem::paging;
+use crate::mem::{paging, user};
 use crate::process;
+use crate::random;
 use crate::vfs::{self, Error, Kind};
 
 const MAX_IO: usize = 64 * 1024;
@@ -39,6 +39,8 @@ const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
 const SYS_PS: usize = 1008;
 const SYS_WAIT: usize = 1009;
+const SYS_SPAWN_ARGS: usize = 1010;
+const SYS_EXEC_ARGS: usize = 1011;
 
 const O_WRITE: usize = 1;
 const O_RDWR: usize = 2;
@@ -58,14 +60,13 @@ const ENOTDIR: isize = -20;
 const EISDIR: isize = -21;
 const EINVAL: isize = -22;
 const ENFILE: isize = -23;
+const ENOTTY: isize = -25;
+const ESPIPE: isize = -29;
 const ERANGE: isize = -34;
 const ENOSYS: isize = -38;
 
-const MSR_FS_BASE: u32 = 0xc000_0100;
-const MSR_GS_BASE: u32 = 0xc000_0101;
-
-const ARCH_SET_FS: u64 = 0x1001;
-const ARCH_SET_GS: u64 = 0x1002;
+const ARCH_SET_GS: u64 = 0x1001;
+const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
 const ARCH_GET_GS: u64 = 0x1004;
 
@@ -105,33 +106,44 @@ pub fn handle(registers: &mut Registers) -> u64 {
         };
     }
 
-    if number == SYS_EXEC {
+    if number == SYS_SPAWN_ARGS {
         let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
-            registers.rax = EINVAL as u64;
+            registers.rax = EFAULT as u64;
             return 0;
         };
-        return match process::exec_path(&path) {
+        let Some(argv) = user_args(registers.rsi as usize, &path) else {
+            registers.rax = EFAULT as u64;
+            return 0;
+        };
+        return match process::spawn_args(&path, &argv) {
+            Ok(pid) => {
+                registers.rax = pid as u64;
+                0
+            }
+            Err(()) => {
+                registers.rax = ENOEXEC as u64;
+                0
+            }
+        };
+    }
+
+    if number == SYS_EXEC || number == SYS_EXEC_ARGS {
+        let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
+            registers.rax = EFAULT as u64;
+            return 0;
+        };
+        let argv = if number == SYS_EXEC_ARGS {
+            let Some(argv) = user_args(registers.rsi as usize, &path) else {
+                registers.rax = EFAULT as u64;
+                return 0;
+            };
+            argv
+        } else {
+            vec![path.clone()]
+        };
+        return match process::exec_args(&path, &argv) {
             Ok((entry, stack)) => {
-                registers.r15 = 0;
-                registers.r14 = 0;
-                registers.r13 = 0;
-                registers.r12 = 0;
-                registers.r11 = 0;
-                registers.r10 = 0;
-                registers.r9 = 0;
-                registers.r8 = 0;
-                registers.rbp = 0;
-                registers.rdi = 0;
-                registers.rsi = 0;
-                registers.rdx = 0;
-                registers.rcx = 0;
-                registers.rbx = 0;
-                registers.rax = 0;
-                registers.rip = entry;
-                registers.cs = 0x23;
-                registers.rflags = 0x202;
-                registers.rsp = stack;
-                registers.ss = 0x1b;
+                enter_user(registers, entry, stack);
                 0
             }
             Err(()) => {
@@ -205,7 +217,15 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
     }
 
     if number == 0 && registers.rdi == 0 {
-        return read_stdin(registers, registers.rsi as usize, registers.rdx as usize);
+        return read_stdin_linux(registers, registers.rsi as usize, registers.rdx as usize);
+    }
+
+    if number == SYS_EXEC {
+        return execve(registers);
+    }
+
+    if number == 35 {
+        return nanosleep(registers);
     }
 
     let result = match number {
@@ -225,23 +245,51 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
             registers.rdx as usize,
         ),
         3 => close(registers.rdi as usize),
-        8 => lseek(
+        4 | 6 => stat_path(registers.rdi as usize, registers.rsi as usize),
+        5 => fstat(registers.rdi as usize, registers.rsi as usize),
+        7 => 0,
+        8 => linux_lseek(
             registers.rdi as usize,
             registers.rsi as isize,
             registers.rdx as usize,
         ),
-        39 => process::current_pid() as isize,
+        9 => mmap(registers),
+        10 => mprotect(registers),
+        11 => munmap(registers),
+        12 => brk(registers),
+        13 => rt_sigaction(registers.rdx as usize),
+        14 => rt_sigprocmask(registers.rdx as usize),
+        16 => ENOTTY,
+        21 => access(registers.rdi as usize),
+        25 => mremap(registers),
+        28 | 157 | 273 | 334 => 0,
+        39 | 186 => process::current_pid() as isize,
         63 => uname(registers.rdi as usize),
+        72 => fcntl(registers.rdi as usize),
         79 => getcwd(registers.rdi as usize, registers.rsi as usize),
         80 => chdir(registers.rdi as usize),
         83 => mkdir(registers.rdi as usize),
         87 => unlink(registers.rdi as usize),
+        89 => readlink(
+            registers.rdi as usize,
+            registers.rsi as usize,
+            registers.rdx as usize,
+        ),
+        96 => gettimeofday(registers.rdi as usize, registers.rsi as usize),
         102 | 104 | 107 | 108 => 0,
         110 => process::parent_pid() as isize,
-        158 => arch_prctl(registers),
-        218 => process::current_pid() as isize,
-        273 => 0,
-        334 => 0,
+        131 => sigaltstack(registers.rsi as usize),
+        158 => arch_prctl(registers.rdi, registers.rsi),
+        201 => time_syscall(registers.rdi as usize),
+        218 => process::set_tid_address(registers.rdi) as isize,
+        228 => clock_gettime(registers.rdi as usize, registers.rsi as usize),
+        257 => openat(
+            registers.rsi as usize,
+            registers.rdx as usize,
+            registers.r10 as usize,
+        ),
+        262 => newfstatat(registers.rsi as usize, registers.rdx as usize),
+        318 => getrandom(registers.rdi as usize, registers.rsi as usize),
         _ => ENOSYS,
     };
 
@@ -249,30 +297,416 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
     0
 }
 
-fn arch_prctl(registers: &mut Registers) -> isize {
-    let code = registers.rdi;
-    let address = registers.rsi;
-    unsafe {
-        match code {
-            ARCH_SET_FS => {
-                wrmsr(MSR_FS_BASE, address);
-                0
-            }
-            ARCH_SET_GS => {
-                wrmsr(MSR_GS_BASE, address);
-                0
-            }
-            ARCH_GET_FS => {
-                registers.rsi = rdmsr(MSR_FS_BASE);
-                0
-            }
-            ARCH_GET_GS => {
-                registers.rsi = rdmsr(MSR_GS_BASE);
-                0
-            }
-            _ => EINVAL,
+fn enter_user(registers: &mut Registers, entry: u64, stack: u64) {
+    registers.r15 = 0;
+    registers.r14 = 0;
+    registers.r13 = 0;
+    registers.r12 = 0;
+    registers.r11 = 0;
+    registers.r10 = 0;
+    registers.r9 = 0;
+    registers.r8 = 0;
+    registers.rbp = 0;
+    registers.rdi = 0;
+    registers.rsi = 0;
+    registers.rdx = 0;
+    registers.rcx = 0;
+    registers.rbx = 0;
+    registers.rax = 0;
+    registers.rip = entry;
+    registers.cs = 0x23;
+    registers.rflags = 0x202;
+    registers.rsp = stack;
+    registers.ss = 0x1b;
+}
+
+fn execve(registers: &mut Registers) -> u64 {
+    let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
+        registers.rax = EFAULT as u64;
+        return 0;
+    };
+    let Some(argv) = user_args(registers.rsi as usize, &path) else {
+        registers.rax = EFAULT as u64;
+        return 0;
+    };
+    match process::exec_args(&path, &argv) {
+        Ok((entry, stack)) => {
+            enter_user(registers, entry, stack);
+            0
+        }
+        Err(()) => {
+            registers.rax = ENOEXEC as u64;
+            0
         }
     }
+}
+
+fn user_args(pointer: usize, path: &str) -> Option<Vec<String>> {
+    if pointer == 0 {
+        return Some(vec![String::from(path)]);
+    }
+    let mut args = Vec::new();
+    for index in 0..64usize {
+        let address = pointer.checked_add(index * 8)?;
+        if !mapped(address, 8) {
+            return None;
+        }
+        let value = copy_from_user(address, 8)?;
+        let argument = u64::from_le_bytes(value.as_slice().try_into().ok()?);
+        if argument == 0 {
+            break;
+        }
+        let text = user_string(argument as usize, 4096)?;
+        args.push(text);
+    }
+    Some(args)
+}
+
+fn mmap(registers: &Registers) -> isize {
+    let flags = registers.r10;
+    if flags & 0x20 == 0 && registers.r8 as isize != -1 {
+        return user::ENODEV;
+    }
+    process::with_memory(|root, memory| {
+        user::mmap(
+            root,
+            memory,
+            registers.rdi,
+            registers.rsi,
+            registers.rdx,
+            flags,
+        )
+    })
+    .unwrap_or(user::ENOMEM)
+}
+
+fn mprotect(registers: &Registers) -> isize {
+    process::with_memory(|root, memory| {
+        user::mprotect(root, memory, registers.rdi, registers.rsi, registers.rdx)
+    })
+    .unwrap_or(user::ENOMEM)
+}
+
+fn munmap(registers: &Registers) -> isize {
+    process::with_memory(|root, memory| user::munmap(root, memory, registers.rdi, registers.rsi))
+        .unwrap_or(user::ENOMEM)
+}
+
+fn mremap(registers: &Registers) -> isize {
+    process::with_memory(|root, memory| {
+        user::mremap(
+            root,
+            memory,
+            registers.rdi,
+            registers.rsi,
+            registers.rdx,
+            registers.r10,
+            registers.r8,
+        )
+    })
+    .unwrap_or(user::ENOMEM)
+}
+
+fn brk(registers: &Registers) -> isize {
+    process::with_memory(|root, memory| user::brk(root, memory, registers.rdi) as isize)
+        .unwrap_or(user::ENOMEM)
+}
+
+fn arch_prctl(code: u64, address: u64) -> isize {
+    match code {
+        ARCH_SET_FS => {
+            process::set_fs_base(address);
+            0
+        }
+        ARCH_SET_GS => {
+            process::set_gs_base(address);
+            0
+        }
+        ARCH_GET_FS => {
+            let value = process::fs_base().to_le_bytes();
+            if !copy_to_user(address as usize, &value) {
+                return EFAULT;
+            }
+            0
+        }
+        ARCH_GET_GS => {
+            let value = process::gs_base().to_le_bytes();
+            if !copy_to_user(address as usize, &value) {
+                return EFAULT;
+            }
+            0
+        }
+        _ => EINVAL,
+    }
+}
+
+fn linux_lseek(fd: usize, offset: isize, whence: usize) -> isize {
+    if fd < 3 {
+        return ESPIPE;
+    }
+    lseek(fd, offset, whence)
+}
+
+fn fcntl(fd: usize) -> isize {
+    if fd < 3 || fd_node(fd).is_some() {
+        0
+    } else {
+        EBADF
+    }
+}
+
+fn fd_node(fd: usize) -> Option<vfs::NodeRef> {
+    process::with_files(|files| {
+        files
+            .descriptors
+            .get(fd)
+            .and_then(|slot| slot.as_ref())
+            .map(|entry| entry.node.clone())
+    })
+    .flatten()
+}
+
+fn getrandom(pointer: usize, count: usize) -> isize {
+    if count == 0 {
+        return 0;
+    }
+    let want = count.min(MAX_IO);
+    let mut bytes = vec![0u8; want];
+    random::fill(&mut bytes);
+    if !copy_to_user(pointer, &bytes) {
+        return EFAULT;
+    }
+    want as isize
+}
+
+fn rt_sigaction(old: usize) -> isize {
+    if old != 0 && !copy_to_user(old, &[0u8; 32]) {
+        return EFAULT;
+    }
+    0
+}
+
+fn rt_sigprocmask(old: usize) -> isize {
+    if old != 0 && !copy_to_user(old, &[0u8; 8]) {
+        return EFAULT;
+    }
+    0
+}
+
+fn sigaltstack(old: usize) -> isize {
+    if old != 0 && !copy_to_user(old, &[0u8; 24]) {
+        return EFAULT;
+    }
+    0
+}
+
+fn nanosleep(registers: &mut Registers) -> u64 {
+    let Some(bytes) = copy_from_user(registers.rdi as usize, 16) else {
+        registers.rax = EFAULT as u64;
+        return 0;
+    };
+    let seconds = i64::from_le_bytes(bytes[0..8].try_into().unwrap());
+    let nanoseconds = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    if seconds < 0 || !(0..1_000_000_000).contains(&nanoseconds) {
+        registers.rax = EINVAL as u64;
+        return 0;
+    }
+    let remaining = registers.rsi as usize;
+    if remaining != 0 && !copy_to_user(remaining, &[0u8; 16]) {
+        registers.rax = EFAULT as u64;
+        return 0;
+    }
+    let milliseconds = (seconds as u64)
+        .saturating_mul(1000)
+        .saturating_add(nanoseconds as u64 / 1_000_000);
+    process::block_wake(registers, timer::ticks_for_ms(milliseconds), 0)
+}
+
+fn stat_path(pointer: usize, buffer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
+    let node = match fs.resolve(&cwd, &path) {
+        Ok(node) => node,
+        Err(error) => return errno(error),
+    };
+    fill_node_stat(&node, buffer)
+}
+
+fn newfstatat(path_pointer: usize, buffer: usize) -> isize {
+    let Some(path) = user_string(path_pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    if path.is_empty() {
+        return ENOENT;
+    }
+    stat_path_string(&path, buffer)
+}
+
+fn stat_path_string(path: &str, buffer: usize) -> isize {
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
+    let node = match fs.resolve(&cwd, path) {
+        Ok(node) => node,
+        Err(error) => return errno(error),
+    };
+    fill_node_stat(&node, buffer)
+}
+
+fn fstat(fd: usize, buffer: usize) -> isize {
+    if fd < 3 {
+        return fill_stat(buffer, Kind::File, 0, true);
+    }
+    let Some(node) = fd_node(fd) else {
+        return EBADF;
+    };
+    fill_node_stat(&node, buffer)
+}
+
+fn fill_node_stat(node: &vfs::NodeRef, buffer: usize) -> isize {
+    let guard = node.lock();
+    let kind = guard.kind();
+    let size = guard.size() as u64;
+    drop(guard);
+    fill_stat(buffer, kind, size, false)
+}
+
+fn fill_stat(buffer: usize, kind: Kind, size: u64, tty: bool) -> isize {
+    let mut out = [0u8; 144];
+    let mode: u32 = if tty {
+        0o020620
+    } else if kind == Kind::Dir {
+        0o040755
+    } else {
+        0o100644
+    };
+    out[8..16].copy_from_slice(&1u64.to_le_bytes());
+    out[16..24].copy_from_slice(&1u64.to_le_bytes());
+    out[24..28].copy_from_slice(&mode.to_le_bytes());
+    out[28..32].copy_from_slice(&0u32.to_le_bytes());
+    out[32..36].copy_from_slice(&0u32.to_le_bytes());
+    out[48..56].copy_from_slice(&size.to_le_bytes());
+    out[56..64].copy_from_slice(&4096u64.to_le_bytes());
+    out[64..72].copy_from_slice(&size.div_ceil(512).to_le_bytes());
+    if !copy_to_user(buffer, &out) {
+        return EFAULT;
+    }
+    0
+}
+
+fn access(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
+    match fs.resolve(&cwd, &path) {
+        Ok(_) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn readlink(pointer: usize, buffer: usize, size: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    let target = if path == "/proc/self/exe" {
+        process::current_exe().unwrap_or_else(|| String::from("/bin/init"))
+    } else if path == "/proc/self/cwd" {
+        process::with_files(|files| files.cwd.clone()).unwrap_or_else(|| String::from("/"))
+    } else {
+        return EINVAL;
+    };
+    let bytes = target.as_bytes();
+    let count = bytes.len().min(size);
+    if count > 0 && !copy_to_user(buffer, &bytes[..count]) {
+        return EFAULT;
+    }
+    count as isize
+}
+
+fn openat(pointer: usize, flags: usize, mode: usize) -> isize {
+    open(pointer, flags, mode)
+}
+
+fn gettimeofday(value: usize, zone: usize) -> isize {
+    let (seconds, microseconds) = unix_time();
+    let mut out = [0u8; 16];
+    out[0..8].copy_from_slice(&seconds.to_le_bytes());
+    out[8..16].copy_from_slice(&microseconds.to_le_bytes());
+    if value != 0 && !copy_to_user(value, &out) {
+        return EFAULT;
+    }
+    if zone != 0 && !copy_to_user(zone, &[0u8; 8]) {
+        return EFAULT;
+    }
+    0
+}
+
+fn clock_gettime(clock: usize, pointer: usize) -> isize {
+    let (seconds, nanoseconds) = if clock == 0 {
+        unix_time()
+    } else {
+        let milliseconds = timer::uptime_ms();
+        (
+            (milliseconds / 1000) as i64,
+            ((milliseconds % 1000) * 1_000_000) as i64,
+        )
+    };
+    let mut out = [0u8; 16];
+    out[0..8].copy_from_slice(&seconds.to_le_bytes());
+    out[8..16].copy_from_slice(&nanoseconds.to_le_bytes());
+    if !copy_to_user(pointer, &out) {
+        return EFAULT;
+    }
+    0
+}
+
+fn time_syscall(pointer: usize) -> isize {
+    let (seconds, _) = unix_time();
+    if pointer != 0 && !copy_to_user(pointer, &seconds.to_le_bytes()) {
+        return EFAULT;
+    }
+    seconds as isize
+}
+
+fn unix_time() -> (i64, i64) {
+    let Some(now) = rtc::now() else {
+        let milliseconds = timer::uptime_ms();
+        return (
+            (milliseconds / 1000) as i64,
+            ((milliseconds % 1000) * 1000) as i64,
+        );
+    };
+    let days = days_from_civil(now.year as i64, now.month as i64, now.day as i64);
+    let seconds =
+        days * 86400 + now.hour as i64 * 3600 + now.minute as i64 * 60 + now.second as i64;
+    let microseconds = (timer::uptime_ms() % 1000) as i64 * 1000;
+    (seconds, microseconds)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let adjusted_month = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146097 + day_of_era - 719468
 }
 
 fn read_stdin(registers: &mut Registers, pointer: usize, count: usize) -> u64 {
@@ -292,6 +726,40 @@ fn read_stdin(registers: &mut Registers, pointer: usize, count: usize) -> u64 {
     if !copy_to_user(pointer, &[byte]) {
         registers.rax = EFAULT as u64;
         return 0;
+    }
+    registers.rax = 1;
+    0
+}
+
+fn read_stdin_linux(registers: &mut Registers, pointer: usize, count: usize) -> u64 {
+    if count == 0 {
+        registers.rax = 0;
+        return 0;
+    }
+    let Some(key) = console::try_read_key() else {
+        registers.rip = registers.rip.wrapping_sub(2);
+        registers.rax = 0;
+        return process::block_wake(registers, 1, 0);
+    };
+    let byte = match key {
+        0x000d => b'\n',
+        0x0008 => 0x7f,
+        value if value < 0x100 => value as u8,
+        _ => {
+            registers.rip = registers.rip.wrapping_sub(2);
+            registers.rax = 0;
+            return process::block_wake(registers, 1, 0);
+        }
+    };
+    if !copy_to_user(pointer, &[byte]) {
+        registers.rax = EFAULT as u64;
+        return 0;
+    }
+    match byte {
+        b'\n' => console::write_bytes(b"\n"),
+        0x7f => console::write_bytes(b"\x08 \x08"),
+        0x20..=0x7e => console::write_bytes(&[byte]),
+        _ => {}
     }
     registers.rax = 1;
     0
@@ -698,7 +1166,7 @@ fn mapped(address: usize, length: usize) -> bool {
 
     let mut page = address & !0xfff;
     while page < end {
-        if paging::translate(page as u64).is_none() {
+        if paging::translate_user(page as u64).is_none() {
             return false;
         }
         page += 4096;

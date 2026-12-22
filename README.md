@@ -40,7 +40,8 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - Verified boot, with the loader pinning the kernel digest before it runs
 - Kernel text and rodata mapped read-only, and the rest of the image non-executable
 - Page tables and kernel stacks reclaimed on exit and exec
-- A small Linux ABI entry through `syscall` and `int 0x81`
+- A Linux ABI entry through `syscall` and `int 0x81`
+- RustPython 0.6.1 running as a static Linux-ABI binary, staged from the ESP as `/bin/python`
 
 Starting a program with `run <path> &` returns to the shell right away, and `wait [pid]` collects its exit status. Sleeping and waiting for console input hand the cpu to other runnable processes. The filesystem still lives entirely in memory, which is the next piece.
 
@@ -81,12 +82,35 @@ executable.
 ## Linux ABI
 
 Linux syscall numbers are accepted through the `syscall` instruction, with
-`int 0x81` kept as a second entry for testing. The calls wired up so far are
-read, write, open, close, lseek, getpid, getppid, uname, getcwd, chdir, mkdir,
-unlink, arch_prctl, and exit/exit_group; a few compatibility calls return zero,
-and everything else returns `ENOSYS`. Programs still have to be static ELF64
-images built for this layout. There is no dynamic loader, fork, signals, pipes,
-or termios yet.
+`int 0x81` kept as a second entry for testing. Static ELF64 executables and
+static PIE images are both supported; PIE images are loaded at a fixed base in
+the user window with a Linux-style initial stack containing `argc`, `argv`,
+`envp`, and auxiliary vectors. Per-process `FS_BASE` and `GS_BASE` are saved and
+restored across context switches, so thread-local storage works.
+
+The calls wired up so far cover process startup and memory (`brk`, `mmap`,
+`munmap`, `mprotect`, `mremap`, `arch_prctl`, `set_tid_address`), files and
+metadata (`read`, `write`, `open`, `openat`, `close`, `lseek`, `stat`, `fstat`,
+`newfstatat`, `access`, `readlink`, `getcwd`, `chdir`, `mkdir`, `unlink`,
+`fcntl`, `ioctl`, `poll`), time and randomness (`nanosleep`, `gettimeofday`,
+`clock_gettime`, `time`, `getrandom`), basic signals (`rt_sigaction`,
+`rt_sigprocmask`, `sigaltstack`), and exit/exit_group. A few compatibility
+calls return zero, and everything else returns `ENOSYS`. There is no dynamic
+loader, fork, pipes, or termios yet.
+
+The user shell has a `python [args]` command that spawns `/bin/python` with
+quoted arguments, for example:
+
+```
+python -V
+python -c 'print("hello from python", 1+1)'
+```
+
+`/bin/python` is the stripped RustPython binary copied from `build/python.elf`
+into the ESP by the image script. The kernel loads it from the ESP before
+leaving boot services and registers it as a read-only static file, so it does
+not get embedded in the kernel image and a build without the Python artifact
+still boots normally.
 
 
 ## Building
@@ -122,6 +146,14 @@ Build the kernel only:
 ```
 make kernel
 ```
+
+Optionally build RustPython and stage it as `build/python.elf` so the image gets `/bin/python`:
+
+```
+make python
+```
+
+This needs the RustPython source at `build/RustPython` (the script clones it if it is missing), a Rust toolchain named `1.100.1` with the `x86_64-unknown-linux-musl` target, and `clang`. The script pins the tested RustPython revision. If `build/python.elf` is absent, the image is built without Python.
 
 Build a 64 MiB GPT disk with an EFI System Partition holding the bootloader, kernel, and loader config:
 
@@ -179,12 +211,14 @@ make release
 src/main.rs            entry point and panic handler
 src/uefi/              firmware tables, console, keyboard, load options
 src/arch/x86_64/       gdt, idt, interrupts, timer, keyboard, serial, rtc, cpu guards, syscall entry
-src/mem/               heap, frame allocator, memory map, page tables
+src/mem/               heap, frame allocator, memory map, page tables, user VMAs
 src/console/           native framebuffer and console switching
-src/elf.rs             ELF64 loader
+src/elf.rs             ELF64 loader for fixed and static PIE executables
 src/process.rs         process table, scheduler, and the ring-3 entry path
 src/syscall.rs         syscall dispatch for int 0x80, int 0x81, and syscall
 src/vfs.rs             in-memory filesystem
+src/random.rs          rdtsc-seeded random bytes for getrandom and auxv
+src/uefi/fs.rs         reads a file from the ESP before boot services are released
 src/shell.rs           the in-kernel recovery shell
 user/                  the ring-3 init program and its own shell
 boot/                  loader configuration copied into the image

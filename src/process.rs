@@ -1,18 +1,24 @@
 use alloc::alloc::{Layout, alloc_zeroed};
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::arch::x86_64::interrupts::Registers;
+use crate::arch::x86_64::io::wrmsr;
 use crate::arch::x86_64::trampoline;
 use crate::arch::x86_64::{disable_interrupts, enable_interrupts, timer};
 use crate::elf;
+use crate::mem::user::{self, Memory};
 use crate::mem::{frames, paging};
 use crate::sync::SpinLock;
 use crate::vfs;
 
 const STACK_TOP: u64 = paging::USER_BASE + 0x0080_0000;
 const STACK_SIZE: u64 = 64 * 1024;
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
 const KERNEL_STACK_SIZE: usize = 16384;
 const MAX_FREE_STACKS: usize = 32;
 const MAX_PROCESSES: usize = 16;
@@ -78,6 +84,8 @@ struct Process {
     exit_code: i32,
     waiting: Wait,
     files: Files,
+    memory: Memory,
+    exe: String,
 }
 
 struct StackPool {
@@ -202,15 +210,38 @@ pub fn run_path(path: &str) -> Result<i32, ()> {
 }
 
 pub fn spawn_path(path: &str) -> Result<i32, ()> {
-    let fs = vfs::get().ok_or(())?;
-    let image = fs.read("/", path).map_err(|_| ())?;
-    create(&image, current_pid())
+    let argv = vec![String::from(path)];
+    spawn_args(path, &argv)
 }
 
-fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
-    let (root, entry) = build(image)?;
-    let stack_top = alloc_kernel_stack().ok_or(())?;
-    let context = prepare_frame(stack_top, entry, STACK_TOP - 16);
+pub fn spawn_args(path: &str, argv: &[String]) -> Result<i32, ()> {
+    let fs = vfs::get().ok_or(())?;
+    let args = arguments(path, argv);
+    match fs.static_data("/", path) {
+        Ok(Some(image)) => create(image, path, &args, current_pid()),
+        Ok(None) => {
+            let image = fs.read("/", path).map_err(|_| ())?;
+            create(&image, path, &args, current_pid())
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn arguments(path: &str, argv: &[String]) -> Vec<String> {
+    if argv.is_empty() {
+        vec![String::from(path)]
+    } else {
+        argv.to_vec()
+    }
+}
+
+fn create(image: &[u8], path: &str, argv: &[String], parent: i32) -> Result<i32, ()> {
+    let (root, memory, entry, user_stack) = build(image, path, argv)?;
+    let Some(stack_top) = alloc_kernel_stack() else {
+        paging::free_space(root);
+        return Err(());
+    };
+    let context = prepare_frame(stack_top, entry, user_stack);
     let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
 
     let process = Process {
@@ -223,37 +254,75 @@ fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
         exit_code: 0,
         waiting: Wait::None,
         files: Files::new(),
+        memory,
+        exe: String::from(path),
     };
 
     let mut table = PROCESSES.lock();
     let Some(slot) = table.iter().position(|slot| slot.is_none()) else {
+        drop(table);
+        paging::free_space(root);
+        free_kernel_stack(stack_top);
         return Err(());
     };
     table[slot] = Some(process);
     Ok(pid)
 }
 
-fn build(image: &[u8]) -> Result<(u64, u64), ()> {
+fn build(image: &[u8], path: &str, argv: &[String]) -> Result<(u64, Memory, u64, u64), ()> {
     let root = paging::new_space().ok_or(())?;
-    let entry = elf::load(image, root).ok_or(())?;
+    let Some(loaded) = elf::load(image, root) else {
+        paging::free_space(root);
+        return Err(());
+    };
+    let memory = Memory::new(loaded.end);
+
+    if loaded.linux {
+        if !user::map_stack(root, paging::USER_STACK_TOP, paging::USER_STACK_SIZE) {
+            paging::free_space(root);
+            return Err(());
+        }
+        let Some(stack) =
+            user::build_linux_stack(root, &loaded, argv, path, paging::USER_STACK_SIZE)
+        else {
+            paging::free_space(root);
+            return Err(());
+        };
+        return Ok((root, memory, loaded.entry, stack));
+    }
 
     let mut page = STACK_TOP - STACK_SIZE + 4096;
     while page < STACK_TOP {
-        let frame = frames::alloc_frame().ok_or(())?;
+        let Some(frame) = frames::alloc_frame() else {
+            paging::free_space(root);
+            return Err(());
+        };
         let flags = paging::PRESENT | paging::WRITE | paging::USER | paging::NO_EXECUTE;
         if !paging::map_page_in(root, page, frame, flags) {
+            frames::free_frame(frame);
+            paging::free_space(root);
             return Err(());
         }
         page += 4096;
     }
 
-    Ok((root, entry))
+    Ok((root, memory, loaded.entry, STACK_TOP - 16))
 }
 
-pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
+pub fn exec_args(path: &str, argv: &[String]) -> Result<(u64, u64), ()> {
     let fs = vfs::get().ok_or(())?;
-    let image = fs.read("/", path).map_err(|_| ())?;
-    let (root, entry) = build(&image)?;
+    let args = arguments(path, argv);
+    let built = match fs.static_data("/", path) {
+        Ok(Some(image)) => build(image, path, &args),
+        Ok(None) => {
+            let image = fs.read("/", path).map_err(|_| ())?;
+            build(&image, path, &args)
+        }
+        Err(_) => Err(()),
+    };
+    let (root, memory, entry, stack) = built?;
+    let fs_base = memory.fs_base;
+    let gs_base = memory.gs_base;
 
     let pid = CURRENT.load(Ordering::Acquire);
     let old_root = {
@@ -263,16 +332,77 @@ pub fn exec_path(path: &str) -> Result<(u64, u64), ()> {
             .flatten()
             .find(|process| process.pid == pid)
         else {
+            drop(table);
+            paging::free_space(root);
             return Err(());
         };
         let old = process.root;
         process.root = root;
+        process.memory = memory;
+        process.exe = String::from(path);
         old
     };
     paging::free_space(old_root);
 
     paging::switch_user(root);
-    Ok((entry, STACK_TOP - 16))
+    apply_bases(fs_base, gs_base);
+    Ok((entry, stack))
+}
+
+pub fn with_memory<R>(function: impl FnOnce(u64, &mut Memory) -> R) -> Option<R> {
+    let pid = current_pid();
+    let mut table = PROCESSES.lock();
+    let process = table
+        .iter_mut()
+        .flatten()
+        .find(|process| process.pid == pid)?;
+    Some(function(process.root, &mut process.memory))
+}
+
+pub fn set_fs_base(value: u64) {
+    if with_memory(|_, memory| memory.fs_base = value).is_some() {
+        unsafe {
+            wrmsr(MSR_FS_BASE, value);
+        }
+    }
+}
+
+pub fn set_gs_base(value: u64) {
+    if with_memory(|_, memory| memory.gs_base = value).is_some() {
+        unsafe {
+            wrmsr(MSR_GS_BASE, value);
+        }
+    }
+}
+
+pub fn fs_base() -> u64 {
+    with_memory(|_, memory| memory.fs_base).unwrap_or(0)
+}
+
+pub fn gs_base() -> u64 {
+    with_memory(|_, memory| memory.gs_base).unwrap_or(0)
+}
+
+pub fn set_tid_address(address: u64) -> i32 {
+    with_memory(|_, memory| memory.tid_address = address);
+    current_pid()
+}
+
+pub fn current_exe() -> Option<String> {
+    let pid = current_pid();
+    let table = PROCESSES.lock();
+    table
+        .iter()
+        .flatten()
+        .find(|process| process.pid == pid)
+        .map(|process| process.exe.clone())
+}
+
+fn apply_bases(fs_base: u64, gs_base: u64) {
+    unsafe {
+        wrmsr(MSR_FS_BASE, fs_base);
+        wrmsr(MSR_GS_BASE, gs_base);
+    }
 }
 
 fn alloc_kernel_stack() -> Option<u64> {
@@ -324,7 +454,7 @@ fn prepare_frame(stack_top: u64, entry: u64, user_stack: u64) -> u64 {
 }
 
 fn start(pid: i32) -> Result<i32, ()> {
-    let (root, stack_top, context) = {
+    let (root, stack_top, context, fs_base, gs_base) = {
         let mut table = PROCESSES.lock();
         let Some(process) = table
             .iter_mut()
@@ -334,7 +464,13 @@ fn start(pid: i32) -> Result<i32, ()> {
             return Err(());
         };
         process.state = State::Running;
-        (process.root, process.stack_top, process.context)
+        (
+            process.root,
+            process.stack_top,
+            process.context,
+            process.memory.fs_base,
+            process.memory.gs_base,
+        )
     };
 
     KERNEL_ROOT.store(paging::current_root(), Ordering::Release);
@@ -343,6 +479,7 @@ fn start(pid: i32) -> Result<i32, ()> {
     CURRENT.store(pid, Ordering::Release);
     trampoline::set_kernel_rsp(stack_top);
     paging::switch_user(root);
+    apply_bases(fs_base, gs_base);
 
     disable_interrupts();
     unsafe {
@@ -384,6 +521,8 @@ pub fn exit_current(code: i32) -> u64 {
         process.root = 0;
         process.stack_top = 0;
         process.context = 0;
+        process.memory = Memory::new(0);
+        process.exe = String::new();
         paging::free_space(root);
         free_kernel_stack(stack_top);
     }
@@ -559,7 +698,7 @@ fn wake_expired(table: &mut [Option<Process>; MAX_PROCESSES], now: u64) {
 fn pick_next(
     table: &mut [Option<Process>; MAX_PROCESSES],
     exclude: i32,
-) -> Option<(i32, u64, u64, u64)> {
+) -> Option<(i32, u64, u64, u64, u64, u64)> {
     wake_expired(table, timer::ticks());
     let index = table.iter().position(|slot| {
         matches!(slot, Some(process) if process.state == State::Ready && process.pid != exclude)
@@ -571,6 +710,8 @@ fn pick_next(
         process.root,
         process.stack_top,
         process.context,
+        process.memory.fs_base,
+        process.memory.gs_base,
     ))
 }
 
@@ -581,7 +722,7 @@ fn has_wake_waiters(table: &[Option<Process>; MAX_PROCESSES]) -> bool {
         .any(|process| process.state == State::Blocked && matches!(process.waiting, Wait::Wake(_)))
 }
 
-fn idle_for_next(exclude: i32) -> Option<(i32, u64, u64, u64)> {
+fn idle_for_next(exclude: i32) -> Option<(i32, u64, u64, u64, u64, u64)> {
     loop {
         {
             let mut table = PROCESSES.lock();
@@ -602,11 +743,12 @@ fn idle_for_next(exclude: i32) -> Option<(i32, u64, u64, u64)> {
     }
 }
 
-fn activate(next: (i32, u64, u64, u64)) -> u64 {
-    let (pid, root, stack_top, context) = next;
+fn activate(next: (i32, u64, u64, u64, u64, u64)) -> u64 {
+    let (pid, root, stack_top, context, fs_base, gs_base) = next;
     CURRENT.store(pid, Ordering::Release);
     trampoline::set_kernel_rsp(stack_top);
     paging::switch_user(root);
+    apply_bases(fs_base, gs_base);
     context
 }
 
@@ -641,7 +783,7 @@ pub fn preempt(registers: &Registers) -> u64 {
         process.state = State::Ready;
     }
 
-    let (next_pid, root, stack_top, context) = {
+    let (next_pid, root, stack_top, context, fs_base, gs_base) = {
         let process = table[next].as_mut().unwrap();
         process.state = State::Running;
         (
@@ -649,6 +791,8 @@ pub fn preempt(registers: &Registers) -> u64 {
             process.root,
             process.stack_top,
             process.context,
+            process.memory.fs_base,
+            process.memory.gs_base,
         )
     };
     drop(table);
@@ -656,6 +800,7 @@ pub fn preempt(registers: &Registers) -> u64 {
     CURRENT.store(next_pid, Ordering::Release);
     trampoline::set_kernel_rsp(stack_top);
     paging::switch_user(root);
+    apply_bases(fs_base, gs_base);
     context
 }
 
@@ -676,6 +821,7 @@ fn return_to_kernel() -> ! {
     CURRENT.store(0, Ordering::Release);
     MAIN_PID.store(0, Ordering::Release);
     paging::activate(KERNEL_ROOT.load(Ordering::Acquire));
+    apply_bases(0, 0);
 
     let stack = unsafe { zuse_sched_rsp };
     let resume = unsafe { zuse_sched_rip };

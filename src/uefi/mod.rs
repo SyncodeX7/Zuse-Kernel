@@ -1,4 +1,5 @@
 pub mod console;
+pub mod fs;
 pub mod input;
 
 use alloc::string::String;
@@ -262,6 +263,10 @@ pub fn init(image: Handle, st: *mut SystemTable) {
 
 pub fn boot_services() -> *mut BootServices {
     BOOT_SERVICES.load(Ordering::Acquire)
+}
+
+pub fn image_handle() -> Handle {
+    IMAGE_HANDLE.load(Ordering::Acquire)
 }
 
 pub fn is_error(status: Status) -> bool {

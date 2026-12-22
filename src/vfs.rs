@@ -33,9 +33,30 @@ pub enum Kind {
     Dir,
 }
 
+enum Data {
+    Owned(Vec<u8>),
+    Static(&'static [u8]),
+}
+
+impl Data {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Data::Owned(data) => data,
+            Data::Static(data) => data,
+        }
+    }
+
+    fn owned_mut(&mut self) -> Option<&mut Vec<u8>> {
+        match self {
+            Data::Owned(data) => Some(data),
+            Data::Static(_) => None,
+        }
+    }
+}
+
 pub struct Node {
     kind: Kind,
-    data: Vec<u8>,
+    data: Data,
     children: BTreeMap<String, NodeRef>,
 }
 
@@ -47,7 +68,7 @@ impl Node {
     fn directory() -> Self {
         Self {
             kind: Kind::Dir,
-            data: Vec::new(),
+            data: Data::Owned(Vec::new()),
             children: BTreeMap::new(),
         }
     }
@@ -55,25 +76,36 @@ impl Node {
     fn file(data: &[u8]) -> Self {
         Self {
             kind: Kind::File,
-            data: data.to_vec(),
+            data: Data::Owned(data.to_vec()),
+            children: BTreeMap::new(),
+        }
+    }
+
+    fn static_file(data: &'static [u8]) -> Self {
+        Self {
+            kind: Kind::File,
+            data: Data::Static(data),
             children: BTreeMap::new(),
         }
     }
 
     pub fn size(&self) -> usize {
-        self.data.len()
+        self.data.as_slice().len()
     }
 
     pub fn truncate(&mut self) {
-        self.data.clear();
+        if let Some(data) = self.data.owned_mut() {
+            data.clear();
+        }
     }
 
     pub fn read_at(&self, offset: usize, out: &mut [u8]) -> usize {
-        if offset >= self.data.len() {
+        let data = self.data.as_slice();
+        if offset >= data.len() {
             return 0;
         }
-        let count = out.len().min(self.data.len() - offset);
-        out[..count].copy_from_slice(&self.data[offset..offset + count]);
+        let count = out.len().min(data.len() - offset);
+        out[..count].copy_from_slice(&data[offset..offset + count]);
         count
     }
 
@@ -81,14 +113,17 @@ impl Node {
         if data.is_empty() {
             return 0;
         }
-        if offset > self.data.len() {
-            self.data.resize(offset, 0);
+        let Some(target) = self.data.owned_mut() else {
+            return 0;
+        };
+        if offset > target.len() {
+            target.resize(offset, 0);
         }
         let end = offset + data.len();
-        if end > self.data.len() {
-            self.data.resize(end, 0);
+        if end > target.len() {
+            target.resize(end, 0);
         }
-        self.data[offset..end].copy_from_slice(data);
+        target[offset..end].copy_from_slice(data);
         data.len()
     }
 }
@@ -187,6 +222,21 @@ impl FileSystem {
         Ok(())
     }
 
+    pub fn add_static(&self, cwd: &str, path: &str, data: &'static [u8]) -> Result<(), Error> {
+        let (parent, name) = self.parent(cwd, path)?;
+        let mut guard = parent.lock();
+        if guard.kind != Kind::Dir {
+            return Err(Error::NotDir);
+        }
+        if guard.children.contains_key(&name) {
+            return Err(Error::Exists);
+        }
+        guard
+            .children
+            .insert(name, Arc::new(SpinLock::new(Node::static_file(data))));
+        Ok(())
+    }
+
     pub fn write(&self, cwd: &str, path: &str, data: &[u8]) -> Result<(), Error> {
         let (parent, name) = self.parent(cwd, path)?;
         let existing = {
@@ -203,8 +253,11 @@ impl FileSystem {
                 if guard.kind == Kind::Dir {
                     return Err(Error::IsDir);
                 }
-                guard.data.clear();
-                guard.data.extend_from_slice(data);
+                let Some(target) = guard.data.owned_mut() else {
+                    return Err(Error::Invalid);
+                };
+                target.clear();
+                target.extend_from_slice(data);
                 Ok(())
             }
             None => {
@@ -221,7 +274,19 @@ impl FileSystem {
         if guard.kind == Kind::Dir {
             return Err(Error::IsDir);
         }
-        Ok(guard.data.clone())
+        Ok(guard.data.as_slice().to_vec())
+    }
+
+    pub fn static_data(&self, cwd: &str, path: &str) -> Result<Option<&'static [u8]>, Error> {
+        let node = self.resolve(cwd, path)?;
+        let guard = node.lock();
+        if guard.kind == Kind::Dir {
+            return Err(Error::IsDir);
+        }
+        Ok(match guard.data {
+            Data::Static(data) => Some(data),
+            Data::Owned(_) => None,
+        })
     }
 
     pub fn list(&self, cwd: &str, path: &str) -> Result<Vec<(String, Kind)>, Error> {
