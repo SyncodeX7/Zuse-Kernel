@@ -22,7 +22,7 @@ wait_for() {
 (
     wait_for "${LOG}" "zuse:/>"
     sleep 1
-    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
+    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/hello &\nsleep 1\nwait\nwait 999\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nexit\nmem\nuname\n'
     sleep 3
 ) | timeout 90 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${LOG}" 2>&1 || true
 
@@ -82,6 +82,36 @@ fi
 
 if ! grep -q "exit status 7" "${LOG}"; then
     echo "the spawned program did not return its status" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "started pid" "${LOG}"; then
+    echo "the background program did not start" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if [ "$(grep -c "hello from a spawned program" "${LOG}")" -lt 2 ]; then
+    echo "the background program did not run" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if [ "$(grep -c "exit status 7" "${LOG}")" -lt 2 ]; then
+    echo "wait did not collect the background exit status" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! awk '/started pid/ { seen = 1 } seen && /hello from a spawned program/ { ran = 1 } END { exit !ran }' "${LOG}"; then
+    echo "the background program did not run before wait" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "wait: no child" "${LOG}"; then
+    echo "wait did not report a missing child" >&2
     tail -20 "${LOG}" >&2
     exit 1
 fi

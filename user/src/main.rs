@@ -33,6 +33,7 @@ const SYS_LIST: usize = 1005;
 const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
 const SYS_PS: usize = 1008;
+const SYS_WAIT: usize = 1009;
 
 const NEOFETCH_ART: &str = r#"
  _____   _   _  ____  _____
@@ -232,7 +233,8 @@ fn run(line: &str) -> bool {
             puts("ps                list processes\n");
             puts("uptime            time since boot\n");
             puts("sleep <seconds>   wait for a while\n");
-            puts("run <path>        run another program\n");
+            puts("run <path> [&]    run another program\n");
+            puts("wait [pid]        wait for a child to exit\n");
             puts("exec <path>       replace this shell with a program\n");
             puts("date              read the hardware clock\n");
             puts("pwd               print the working directory\n");
@@ -335,15 +337,32 @@ fn run(line: &str) -> bool {
         }
         "run" => {
             let Some(text) = parts.next() else {
-                puts("usage: run <path>\n");
+                puts("usage: run <path> [&]\n");
                 return true;
             };
+            let background = matches!(parts.next(), Some("&"));
             let path = prepare(&mut path_buffer, text);
-            let code = syscall1(SYS_SPAWN, path.as_ptr() as usize);
-            if code < 0 {
+            let pid = syscall1(SYS_SPAWN, path.as_ptr() as usize);
+            if pid < 0 {
                 puts("run: cannot load ");
                 puts(text);
                 puts("\n");
+            } else if background {
+                puts("started pid ");
+                print_uint(pid as u64);
+                puts("\n");
+            } else {
+                let code = syscall1(SYS_WAIT, pid as usize);
+                puts("exit status ");
+                print_uint(code as u64);
+                puts("\n");
+            }
+        }
+        "wait" => {
+            let target = parts.next().unwrap_or("0").parse::<isize>().unwrap_or(0);
+            let code = syscall1(SYS_WAIT, target as usize);
+            if code < 0 {
+                puts("wait: no child\n");
             } else {
                 puts("exit status ");
                 print_uint(code as u64);

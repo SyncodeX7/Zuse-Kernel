@@ -27,6 +27,7 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - A process table with parent/child links and remembered exit codes
 - Separate address spaces and kernel stacks for every process
 - A round-robin scheduler driven by the timer interrupt
+- Background processes, with `wait` and sleeps that yield the cpu
 - A user shell with common file and system commands
 - Running programs from the filesystem, with their exit status returned to the parent
 - Replacing a running image in place with `exec`
@@ -41,7 +42,7 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - Page tables and kernel stacks reclaimed on exit and exec
 - A small Linux ABI entry through `syscall` and `int 0x81`
 
-Spawning a child blocks the parent until it exits, so the shell still feels sequential. The scheduler and per-process state are in place for background work, and the filesystem lives entirely in memory. Those are the next pieces.
+Starting a program with `run <path> &` returns to the shell right away, and `wait [pid]` collects its exit status. Sleeping and waiting for console input hand the cpu to other runnable processes. The filesystem still lives entirely in memory, which is the next piece.
 
 ## Security
 

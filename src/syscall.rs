@@ -38,6 +38,7 @@ const SYS_LIST: usize = 1005;
 const SYS_SPAWN: usize = 1006;
 const SYS_SLEEP: usize = 1007;
 const SYS_PS: usize = 1008;
+const SYS_WAIT: usize = 1009;
 
 const O_WRITE: usize = 1;
 const O_RDWR: usize = 2;
@@ -49,6 +50,7 @@ const O_DIRECTORY: usize = 0x10000;
 const ENOENT: isize = -2;
 const ENOEXEC: isize = -8;
 const EBADF: isize = -9;
+const EAGAIN: isize = -11;
 const EACCES: isize = -13;
 const EFAULT: isize = -14;
 const EEXIST: isize = -17;
@@ -74,13 +76,28 @@ pub fn handle(registers: &mut Registers) -> u64 {
         return process::exit_current(registers.rdi as i32);
     }
 
+    if number == SYS_WAIT {
+        return process::wait_for_child(registers, registers.rdi as i32);
+    }
+
+    if number == SYS_SLEEP {
+        return process::block_wake(registers, timer::ticks_for_ms(registers.rdi), 0);
+    }
+
+    if number == SYS_READ && registers.rdi == 0 {
+        return read_stdin(registers, registers.rsi as usize, registers.rdx as usize);
+    }
+
     if number == SYS_SPAWN {
         let Some(path) = user_string(registers.rdi as usize, MAX_PATH) else {
             registers.rax = EINVAL as u64;
             return 0;
         };
         return match process::spawn_path(&path) {
-            Ok(pid) => process::wait_for_child(registers, pid),
+            Ok(pid) => {
+                registers.rax = pid as u64;
+                0
+            }
             Err(()) => {
                 registers.rax = ENOEXEC as u64;
                 0
@@ -171,10 +188,6 @@ pub fn handle(registers: &mut Registers) -> u64 {
             registers.rsi as usize,
             registers.rdx as usize,
         ),
-        SYS_SLEEP => {
-            timer::sleep_ms(registers.rdi);
-            0
-        }
         SYS_PS => ps(registers.rdi as usize, registers.rsi as usize),
         _ => -38,
     };
@@ -189,6 +202,10 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
 
     if number == SYS_EXIT || number == 231 {
         return process::exit_current(registers.rdi as i32);
+    }
+
+    if number == 0 && registers.rdi == 0 {
+        return read_stdin(registers, registers.rsi as usize, registers.rdx as usize);
     }
 
     let result = match number {
@@ -256,6 +273,28 @@ fn arch_prctl(registers: &mut Registers) -> isize {
             _ => EINVAL,
         }
     }
+}
+
+fn read_stdin(registers: &mut Registers, pointer: usize, count: usize) -> u64 {
+    if count == 0 {
+        registers.rax = 0;
+        return 0;
+    }
+    let Some(key) = console::try_read_key() else {
+        return process::block_wake(registers, 1, EAGAIN);
+    };
+    let byte = match key {
+        0x000d => b'\n',
+        0x0008 => 0x7f,
+        value if value < 0x100 => value as u8,
+        _ => 0,
+    };
+    if !copy_to_user(pointer, &[byte]) {
+        registers.rax = EFAULT as u64;
+        return 0;
+    }
+    registers.rax = 1;
+    0
 }
 
 fn read(fd: usize, pointer: usize, count: usize) -> isize {

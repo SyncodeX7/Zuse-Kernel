@@ -3,9 +3,9 @@ use alloc::string::String;
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::arch::x86_64::disable_interrupts;
 use crate::arch::x86_64::interrupts::Registers;
 use crate::arch::x86_64::trampoline;
+use crate::arch::x86_64::{disable_interrupts, enable_interrupts, timer};
 use crate::elf;
 use crate::mem::{frames, paging};
 use crate::sync::SpinLock;
@@ -40,6 +40,13 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    None,
+    Child(i32),
+    Wake(u64),
+}
+
 pub struct Fd {
     pub node: vfs::NodeRef,
     pub offset: usize,
@@ -69,7 +76,7 @@ struct Process {
     context: u64,
     state: State,
     exit_code: i32,
-    waiting: Option<i32>,
+    waiting: Wait,
     files: Files,
 }
 
@@ -214,7 +221,7 @@ fn create(image: &[u8], parent: i32) -> Result<i32, ()> {
         context,
         state: State::Ready,
         exit_code: 0,
-        waiting: None,
+        waiting: Wait::None,
         files: Files::new(),
     };
 
@@ -390,13 +397,13 @@ pub fn exit_current(code: i32) -> u64 {
         let waiting = {
             let process = table[parent_index].as_ref().unwrap();
             process.state == State::Blocked
-                && matches!(process.waiting, Some(target) if target == pid || target < 0)
+                && matches!(process.waiting, Wait::Child(target) if target <= 0 || target == pid)
         };
         if waiting {
             let context = {
                 let process = table[parent_index].as_mut().unwrap();
                 process.state = State::Ready;
-                process.waiting = None;
+                process.waiting = Wait::None;
                 process.context
             };
             if context != 0 {
@@ -409,31 +416,12 @@ pub fn exit_current(code: i32) -> u64 {
         }
     }
 
-    let next = table
-        .iter()
-        .position(|slot| matches!(slot, Some(process) if process.state == State::Ready));
-
-    let Some(next) = next else {
-        drop(table);
+    let next = pick_next(&mut table, 0);
+    drop(table);
+    let Some(next) = next.or_else(|| idle_for_next(0)) else {
         return_to_kernel();
     };
-
-    let (next_pid, root, stack_top, context) = {
-        let process = table[next].as_mut().unwrap();
-        process.state = State::Running;
-        (
-            process.pid,
-            process.root,
-            process.stack_top,
-            process.context,
-        )
-    };
-    drop(table);
-
-    CURRENT.store(next_pid, Ordering::Release);
-    trampoline::set_kernel_rsp(stack_top);
-    paging::switch_user(root);
-    context
+    activate(next)
 }
 
 pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
@@ -445,7 +433,7 @@ pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
         matches!(slot, Some(process)
             if process.parent == pid
                 && process.state == State::Zombie
-                && (child < 0 || process.pid == child))
+                && (child <= 0 || process.pid == child))
     }) {
         let code = {
             let process = table[index].as_ref().unwrap();
@@ -454,6 +442,17 @@ pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
         table[index] = None;
         unsafe {
             (*registers).rax = code as u64;
+        }
+        return 0;
+    }
+
+    let has_child = table
+        .iter()
+        .flatten()
+        .any(|process| process.parent == pid && (child <= 0 || process.pid == child));
+    if !has_child {
+        unsafe {
+            (*registers).rax = (-10i64) as u64;
         }
         return 0;
     }
@@ -470,33 +469,142 @@ pub fn wait_for_child(registers: *mut Registers, child: i32) -> u64 {
         let process = table[index].as_mut().unwrap();
         process.state = State::Blocked;
         process.context = registers as u64;
-        process.waiting = Some(child);
+        process.waiting = Wait::Child(child);
     }
 
-    let next = table
-        .iter()
-        .position(|slot| matches!(slot, Some(process) if process.state == State::Ready));
+    let next = pick_next(&mut table, pid);
+    drop(table);
+    let Some(next) = next.or_else(|| idle_for_next(pid)) else {
+        let mut table = PROCESSES.lock();
+        if let Some(index) = table
+            .iter()
+            .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+        {
+            let process = table[index].as_mut().unwrap();
+            process.state = State::Running;
+            process.waiting = Wait::None;
+            process.context = 0;
+        }
+        drop(table);
+        unsafe {
+            (*registers).rax = (-10i64) as u64;
+        }
+        return 0;
+    };
+    activate(next)
+}
 
-    let Some(next) = next else {
-        let process = table[index].as_mut().unwrap();
-        process.state = State::Running;
-        process.waiting = None;
+pub fn block_wake(registers: *mut Registers, delay_ticks: u64, result: isize) -> u64 {
+    disable_interrupts();
+    let pid = CURRENT.load(Ordering::Acquire);
+    let mut table = PROCESSES.lock();
+
+    let Some(index) = table
+        .iter()
+        .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+    else {
+        drop(table);
+        unsafe {
+            (*registers).rax = result as u64;
+        }
         return 0;
     };
 
-    let (next_pid, root, stack_top, context) = {
-        let process = table[next].as_mut().unwrap();
-        process.state = State::Running;
-        (
-            process.pid,
-            process.root,
-            process.stack_top,
-            process.context,
-        )
-    };
-    drop(table);
+    unsafe {
+        (*registers).rax = result as u64;
+    }
+    if delay_ticks == 0 {
+        drop(table);
+        return 0;
+    }
 
-    CURRENT.store(next_pid, Ordering::Release);
+    {
+        let process = table[index].as_mut().unwrap();
+        process.state = State::Blocked;
+        process.waiting = Wait::Wake(timer::ticks() + delay_ticks);
+        process.context = registers as u64;
+    }
+
+    let next = pick_next(&mut table, pid);
+    drop(table);
+    let Some(next) = next.or_else(|| idle_for_next(pid)) else {
+        let mut table = PROCESSES.lock();
+        if let Some(index) = table
+            .iter()
+            .position(|slot| matches!(slot, Some(process) if process.pid == pid))
+        {
+            let process = table[index].as_mut().unwrap();
+            process.state = State::Running;
+            process.waiting = Wait::None;
+            process.context = 0;
+        }
+        drop(table);
+        return 0;
+    };
+    activate(next)
+}
+
+fn wake_expired(table: &mut [Option<Process>; MAX_PROCESSES], now: u64) {
+    for process in table.iter_mut().flatten() {
+        if process.state == State::Blocked
+            && let Wait::Wake(tick) = process.waiting
+            && tick <= now
+        {
+            process.state = State::Ready;
+            process.waiting = Wait::None;
+        }
+    }
+}
+
+fn pick_next(
+    table: &mut [Option<Process>; MAX_PROCESSES],
+    exclude: i32,
+) -> Option<(i32, u64, u64, u64)> {
+    wake_expired(table, timer::ticks());
+    let index = table.iter().position(|slot| {
+        matches!(slot, Some(process) if process.state == State::Ready && process.pid != exclude)
+    })?;
+    let process = table[index].as_mut()?;
+    process.state = State::Running;
+    Some((
+        process.pid,
+        process.root,
+        process.stack_top,
+        process.context,
+    ))
+}
+
+fn has_wake_waiters(table: &[Option<Process>; MAX_PROCESSES]) -> bool {
+    table
+        .iter()
+        .flatten()
+        .any(|process| process.state == State::Blocked && matches!(process.waiting, Wait::Wake(_)))
+}
+
+fn idle_for_next(exclude: i32) -> Option<(i32, u64, u64, u64)> {
+    loop {
+        {
+            let mut table = PROCESSES.lock();
+            if let Some(next) = pick_next(&mut table, exclude) {
+                drop(table);
+                return Some(next);
+            }
+            if !has_wake_waiters(&table) {
+                drop(table);
+                return None;
+            }
+        }
+        enable_interrupts();
+        unsafe {
+            asm!("hlt");
+        }
+        disable_interrupts();
+    }
+}
+
+fn activate(next: (i32, u64, u64, u64)) -> u64 {
+    let (pid, root, stack_top, context) = next;
+    CURRENT.store(pid, Ordering::Release);
     trampoline::set_kernel_rsp(stack_top);
     paging::switch_user(root);
     context
@@ -510,6 +618,8 @@ pub fn preempt(registers: &Registers) -> u64 {
     disable_interrupts();
     let pid = CURRENT.load(Ordering::Acquire);
     let mut table = PROCESSES.lock();
+
+    wake_expired(&mut table, timer::ticks());
 
     let Some(index) = table
         .iter()

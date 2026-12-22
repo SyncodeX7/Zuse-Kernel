@@ -28,8 +28,12 @@ pub fn uptime_ms() -> u64 {
     ticks() * (1000 / TICK_HZ)
 }
 
+pub fn ticks_for_ms(milliseconds: u64) -> u64 {
+    (milliseconds * TICK_HZ).div_ceil(1000)
+}
+
 pub fn sleep_ms(milliseconds: u64) {
-    let target = ticks() + (milliseconds * TICK_HZ).div_ceil(1000);
+    let target = ticks() + ticks_for_ms(milliseconds);
     while ticks() < target {
         unsafe {
             core::arch::asm!("hlt");
