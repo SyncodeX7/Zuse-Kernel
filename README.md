@@ -197,7 +197,7 @@ Build a VMware VM bundle:
 make vmware
 ```
 
-That writes `build/zuse-vmware.zip`. Unzip it and open `zuse.vmx` in VMware Workstation. The VM is set to EFI, one CPU, 512 MiB, a SATA disk, and COM1 logging to `serial.log`. It boots the same GPT disk as QEMU. This was checked with VMware Workstation 26.0.1; `make test-vmware` runs the same boot check headlessly through `vmrun` when it is installed.
+That builds the ISO first and writes `build/zuse-vmware.zip`. Unzip it and open `zuse.vmx` in VMware Workstation. The bundle contains the VMDK disk, `zuse.iso`, and the VMX config; `zuse.iso` is attached as the SATA CD-ROM at `sata0:1`. The VM is set to EFI, one CPU, 512 MiB, a SATA disk, and COM1 logging to `serial.log`. It boots the same GPT disk as QEMU. This was checked with VMware Workstation 26.0.1; `make test-vmware` runs the same boot check headlessly through `vmrun` when it is installed.
 
 Build both release artifacts together:
 

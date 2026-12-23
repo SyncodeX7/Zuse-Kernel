@@ -24,7 +24,7 @@ image: kernel
 iso: image
 	BUILD=$(abspath $(BUILD)) ./scripts/mkiso.sh
 
-vmware: image
+vmware: iso
 	BUILD=$(abspath $(BUILD)) ./scripts/mkvmware.sh
 
 run: image
@@ -45,7 +45,7 @@ test: image
 test-vmware: vmware
 	BUILD=$(abspath $(BUILD)) ./scripts/test-vmware.sh
 
-release: iso vmware
+release: vmware
 
 clean:
 	$(CARGO) clean

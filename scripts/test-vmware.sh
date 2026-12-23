@@ -21,8 +21,8 @@ if ! command -v "${VMRUN}" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [[ ! -f "${BUNDLE}/zuse.vmx" || ! -f "${BUNDLE}/zuse.vmdk" ]]; then
-    echo "vmware bundle is missing: ${BUNDLE}" >&2
+if [[ ! -f "${BUNDLE}/zuse.vmx" || ! -f "${BUNDLE}/zuse.vmdk" || ! -f "${BUNDLE}/zuse.iso" ]]; then
+    echo "vmware bundle is missing a required file: ${BUNDLE}" >&2
     exit 1
 fi
 

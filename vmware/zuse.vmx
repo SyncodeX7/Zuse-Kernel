@@ -22,6 +22,11 @@ sata0:0.present = "TRUE"
 sata0:0.fileName = "zuse.vmdk"
 sata0:0.deviceType = "disk"
 
+sata0:1.present = "TRUE"
+sata0:1.fileName = "zuse.iso"
+sata0:1.deviceType = "cdrom-image"
+sata0:1.startConnected = "TRUE"
+
 usb.present = "TRUE"
 usb_xhci.present = "TRUE"
 

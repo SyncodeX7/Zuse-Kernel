@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD:-${ROOT}/build}"
 IMAGE="${BUILD}/esp.img"
+ISO="${BUILD}/zuse.iso"
 NAME="zuse-vmware"
 DIR="${BUILD}/${NAME}"
 VMDK="${DIR}/zuse.vmdk"
@@ -11,6 +12,11 @@ VMX_SRC="${ROOT}/vmware/zuse.vmx"
 
 if [[ ! -f "${IMAGE}" ]]; then
     echo "disk image is missing: ${IMAGE}" >&2
+    exit 1
+fi
+
+if [[ ! -f "${ISO}" ]]; then
+    echo "iso is missing: ${ISO}" >&2
     exit 1
 fi
 
@@ -23,6 +29,7 @@ rm -rf "${DIR}"
 mkdir -p "${DIR}"
 
 qemu-img convert -f raw -O vmdk -o subformat=monolithicFlat "${IMAGE}" "${VMDK}"
+cp "${ISO}" "${DIR}/zuse.iso"
 cp "${VMX_SRC}" "${DIR}/zuse.vmx"
 
 (
