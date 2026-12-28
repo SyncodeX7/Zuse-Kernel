@@ -339,7 +339,7 @@ pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> bool {
     if buffer.is_empty() {
         return true;
     }
-    if buffer.len() % SECTOR_SIZE != 0 {
+    if !buffer.len().is_multiple_of(SECTOR_SIZE) {
         return false;
     }
     let mut guard = DEVICE.lock();
@@ -374,7 +374,7 @@ pub fn write_sectors(lba: u64, data: &[u8]) -> bool {
     if data.is_empty() {
         return true;
     }
-    if data.len() % SECTOR_SIZE != 0 {
+    if !data.len().is_multiple_of(SECTOR_SIZE) {
         return false;
     }
     let mut guard = DEVICE.lock();
