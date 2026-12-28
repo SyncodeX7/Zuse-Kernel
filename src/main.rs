@@ -8,6 +8,7 @@ mod macros;
 
 mod arch;
 mod console;
+mod disk;
 mod elf;
 mod mem;
 mod process;
@@ -110,15 +111,29 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     println!("interrupts: enabled");
     mem::report();
 
+    match disk::init() {
+        Some(sectors) => println!("disk: {} MiB on ahci", sectors / 2048),
+        None => println!("disk: none"),
+    }
+
     let fs: &'static vfs::FileSystem =
         alloc::boxed::Box::leak(alloc::boxed::Box::new(vfs::FileSystem::new()));
     vfs::install(fs);
+    let mount = fs.mount();
     let _ = fs.write("/", "bin/init", INIT);
     let _ = fs.write("/", "bin/hello", HELLO);
     let _ = fs.write("/", "bin/probe", PROBE);
     let _ = fs.write("/", "bin/linux", LINUX);
     if let Some(image) = python {
         let _ = fs.add_static("/", "bin/python", image);
+    }
+    fs.enable_persistence();
+    match mount {
+        vfs::MountStatus::Memory => println!("filesystem: memory only"),
+        vfs::MountStatus::Formatted => println!("filesystem: formatted persistent disk"),
+        vfs::MountStatus::Mounted(records) => {
+            println!("filesystem: persistent ({} records)", records)
+        }
     }
 
     println!("starting init");

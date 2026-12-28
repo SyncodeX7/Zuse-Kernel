@@ -55,6 +55,7 @@ enum Wait {
 
 pub struct Fd {
     pub node: vfs::NodeRef,
+    pub path: String,
     pub offset: usize,
     pub writable: bool,
     pub append: bool,

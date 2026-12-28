@@ -61,7 +61,7 @@ if [[ -n "${ISO}" ]]; then
 else
     ARGS+=(
         -drive "if=none,id=esp,file=${IMAGE},format=raw"
-        -device virtio-blk-pci,drive=esp
+        -device ide-hd,drive=esp
     )
 fi
 

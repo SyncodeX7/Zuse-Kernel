@@ -174,6 +174,18 @@ if ! grep -q "hello from the fs" "${LOG}"; then
     exit 1
 fi
 
+if ! grep -q "disk: .* on ahci" "${LOG}"; then
+    echo "the ahci disk was not found" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "filesystem: formatted persistent disk" "${LOG}"; then
+    echo "the data partition was not formatted" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
 if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
     if ! grep -q "RustPython 0.6.1" "${LOG}"; then
         echo "python did not start" >&2
@@ -192,6 +204,33 @@ if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
         tail -30 "${LOG}" >&2
         exit 1
     fi
+fi
+
+PERSIST_LOG="${BUILD}/persist.log"
+rm -f "${PERSIST_LOG}"
+(
+    wait_for "${PERSIST_LOG}" "zuse:/>"
+    sleep 1
+    printf 'cat /tmp/demo/note\nls /tmp\n'
+    sleep 2
+) | timeout 60 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${PERSIST_LOG}" 2>&1 || true
+
+if ! grep -q "filesystem: persistent (" "${PERSIST_LOG}"; then
+    echo "the persistent filesystem did not mount on the second boot" >&2
+    tail -20 "${PERSIST_LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "hello from the fs" "${PERSIST_LOG}"; then
+    echo "a file written before reboot did not survive" >&2
+    tail -20 "${PERSIST_LOG}" >&2
+    exit 1
+fi
+
+if ! grep -q "d demo" "${PERSIST_LOG}"; then
+    echo "a directory written before reboot did not survive" >&2
+    tail -20 "${PERSIST_LOG}" >&2
+    exit 1
 fi
 
 TAMPER="${BUILD}/tamper"

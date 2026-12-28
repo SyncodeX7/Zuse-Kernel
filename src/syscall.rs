@@ -50,6 +50,7 @@ const O_APPEND: usize = 0x400;
 const O_DIRECTORY: usize = 0x10000;
 
 const ENOENT: isize = -2;
+const EIO: isize = -5;
 const ENOEXEC: isize = -8;
 const EBADF: isize = -9;
 const EAGAIN: isize = -11;
@@ -61,6 +62,7 @@ const EISDIR: isize = -21;
 const EINVAL: isize = -22;
 const ENFILE: isize = -23;
 const ENOTTY: isize = -25;
+const ENOSPC: isize = -28;
 const ESPIPE: isize = -29;
 const ERANGE: isize = -34;
 const ENOSYS: isize = -38;
@@ -826,27 +828,50 @@ fn write(fd: usize, pointer: usize, count: usize) -> isize {
         return data.len() as isize;
     }
 
-    process::with_files(|files| {
-        let Some(slot) = files.descriptors.get_mut(fd) else {
-            return EBADF;
-        };
-        let Some(entry) = slot.as_mut() else {
-            return EBADF;
-        };
+    let Some((node, path, offset, append)) = process::with_files(|files| {
+        let entry = files.descriptors.get(fd)?.as_ref()?;
         if !entry.writable {
-            return EBADF;
+            return None;
         }
-
-        let start = if entry.append {
-            entry.node.lock().size()
-        } else {
-            entry.offset
-        };
-        let written = entry.node.lock().write_at(start, &data);
-        entry.offset = start + written;
-        written as isize
+        Some((
+            entry.node.clone(),
+            entry.path.clone(),
+            entry.offset,
+            entry.append,
+        ))
     })
-    .unwrap_or(EBADF)
+    .flatten() else {
+        return EBADF;
+    };
+
+    let (kind, owned, size) = {
+        let guard = node.lock();
+        (guard.kind(), guard.owned(), guard.size())
+    };
+    if kind == Kind::Dir {
+        return EISDIR;
+    }
+    if !owned {
+        return 0;
+    }
+    let start = if append { size } else { offset };
+    let Some(fs) = vfs::get() else {
+        return EBADF;
+    };
+    if let Err(error) = fs.persist_write(&path, start as u64, &data) {
+        return errno(error);
+    }
+
+    let written = {
+        let mut guard = node.lock();
+        guard.write_at(start, &data)
+    };
+    process::with_files(|files| {
+        if let Some(entry) = files.descriptors.get_mut(fd).and_then(|slot| slot.as_mut()) {
+            entry.offset = start + written;
+        }
+    });
+    written as isize
 }
 
 fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
@@ -864,12 +889,13 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
     let writable = flags & (O_WRITE | O_RDWR) != 0;
     let truncate = flags & O_TRUNC != 0;
     let append = flags & O_APPEND != 0;
+    let absolute = fs.normalize(&cwd, &path);
 
     let node = match fs.resolve(&cwd, &path) {
         Ok(node) => node,
         Err(Error::NotFound) if create => {
-            if fs.create_file(&cwd, &path).is_err() {
-                return ENOENT;
+            if let Err(error) = fs.create_file(&cwd, &path) {
+                return errno(error);
             }
             match fs.resolve(&cwd, &path) {
                 Ok(node) => node,
@@ -879,7 +905,10 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
         Err(error) => return errno(error),
     };
 
-    let kind = node.lock().kind();
+    let (kind, owned) = {
+        let guard = node.lock();
+        (guard.kind(), guard.owned())
+    };
     if kind == Kind::Dir {
         if writable || truncate || flags & O_DIRECTORY == 0 && create {
             return EISDIR;
@@ -888,7 +917,10 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
         return ENOTDIR;
     }
 
-    if truncate && writable && kind == Kind::File {
+    if truncate && writable && kind == Kind::File && owned {
+        if let Err(error) = fs.persist_truncate(&absolute) {
+            return errno(error);
+        }
         node.lock().truncate();
     }
 
@@ -897,6 +929,7 @@ fn open(pointer: usize, flags: usize, _mode: usize) -> isize {
             if files.descriptors[index].is_none() {
                 files.descriptors[index] = Some(process::Fd {
                     node,
+                    path: absolute,
                     offset: 0,
                     writable,
                     append,
@@ -1109,6 +1142,8 @@ fn errno(error: Error) -> isize {
         Error::Exists => EEXIST,
         Error::NotEmpty => EACCES,
         Error::Invalid => EINVAL,
+        Error::NoSpace => ENOSPC,
+        Error::Io => EIO,
     }
 }
 

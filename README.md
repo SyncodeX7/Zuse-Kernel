@@ -21,7 +21,8 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - A first-fit heap with splitting and coalescing
 - The native framebuffer console, with COM1 mirrored alongside it
 - PIC remapping, a 100 Hz PIT, PS/2 keyboard input, and the RTC
-- An in-memory filesystem with directories and files
+- A persistent log-structured filesystem on an AHCI SATA disk, with checksummed records and crash-safe replay
+- An in-memory filesystem when no data disk is attached
 - An ELF64 loader and ring-3 user programs
 - A syscall interface for files, the console, time, processes, and exit
 - A process table with parent/child links and remembered exit codes
@@ -43,7 +44,9 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - A Linux ABI entry through `syscall` and `int 0x81`
 - RustPython 0.6.1 running as a static Linux-ABI binary, staged from the ESP as `/bin/python`
 
-Starting a program with `run <path> &` returns to the shell right away, and `wait [pid]` collects its exit status. Sleeping and waiting for console input hand the cpu to other runnable processes. The filesystem still lives entirely in memory, which is the next piece.
+Starting a program with `run <path> &` returns to the shell right away, and `wait [pid]` collects its exit status. Sleeping and waiting for console input hand the cpu to other runnable processes.
+
+The filesystem mounts the Linux data partition from the GPT disk. On first boot it formats the partition with two alternating log slots; after that, every `mkdir`, file creation, write, truncate, and removal appends a checksummed record. Writes are flushed and the superblock is committed only after the record lands, so a torn tail is ignored on the next boot. When the active log fills, the live tree is compacted into the other slot and the superblock switches over. Built-in binaries under `/bin` are staged from the ESP on every boot and are not written to the log. Booting the ISO without a disk leaves the data partition absent and falls back to an in-memory filesystem.
 
 ## Security
 
@@ -155,7 +158,7 @@ make python
 
 This needs the RustPython source at `build/RustPython` (the script clones it if it is missing), a Rust toolchain named `1.100.1` with the `x86_64-unknown-linux-musl` target, and `clang`. The script pins the tested RustPython revision. If `build/python.elf` is absent, the image is built without Python.
 
-Build a 64 MiB GPT disk with an EFI System Partition holding the bootloader, kernel, and loader config:
+Build a 128 MiB GPT disk with a 62 MiB EFI System Partition holding the bootloader, kernel, and loader config, plus a 64 MiB data partition for the persistent filesystem:
 
 ```
 make image
@@ -179,7 +182,7 @@ Run the boot test:
 make test
 ```
 
-The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Zuse\KERNEL.EFI`.
+The image ends up at `build/esp.img`. The bootloader menu waits three seconds and then starts `\EFI\Zuse\KERNEL.EFI`. QEMU attaches the image as a SATA disk on the built-in AHCI controller.
 
 ## ISO And VMware
 
@@ -189,7 +192,7 @@ Build a bootable UEFI ISO:
 make iso
 ```
 
-It lands at `build/zuse.iso`. `make run-iso` boots it in QEMU and `make headless-iso` does the same on the serial port.
+It lands at `build/zuse.iso`. `make run-iso` boots it in QEMU and `make headless-iso` does the same on the serial port. An ISO-only boot has no data disk, so its filesystem is memory-only.
 
 Build a VMware VM bundle:
 
@@ -197,7 +200,7 @@ Build a VMware VM bundle:
 make vmware
 ```
 
-That builds the ISO first and writes `build/zuse-vmware.zip`. Unzip it and open `zuse.vmx` in VMware Workstation. The bundle contains the VMDK disk, `zuse.iso`, and the VMX config; `zuse.iso` is attached as the SATA CD-ROM at `sata0:1`. The VM is set to EFI, one CPU, 512 MiB, a SATA disk, and COM1 logging to `serial.log`. It boots the same GPT disk as QEMU. This was checked with VMware Workstation 26.0.1; `make test-vmware` runs the same boot check headlessly through `vmrun` when it is installed.
+That builds the ISO first and writes `build/zuse-vmware.zip`. Unzip it and open `zuse.vmx` in VMware Workstation. The bundle contains the VMDK disk, `zuse.iso`, and the VMX config; `zuse.iso` is attached as the SATA CD-ROM at `sata0:1`. The VM is set to EFI, one CPU, 512 MiB, a SATA disk, and COM1 logging to `serial.log`. It boots the same GPT disk as QEMU, so files written in one session are still there after a reboot. This was checked with VMware Workstation 26.0.1; `make test-vmware` runs the same boot check headlessly through `vmrun` when it is installed.
 
 Build both release artifacts together:
 
@@ -216,7 +219,8 @@ src/console/           native framebuffer and console switching
 src/elf.rs             ELF64 loader for fixed and static PIE executables
 src/process.rs         process table, scheduler, and the ring-3 entry path
 src/syscall.rs         syscall dispatch for int 0x80, int 0x81, and syscall
-src/vfs.rs             in-memory filesystem
+src/disk.rs            AHCI SATA driver and block I/O
+src/vfs.rs             persistent log-structured filesystem and memory fallback
 src/random.rs          rdtsc-seeded random bytes for getrandom and auxv
 src/uefi/fs.rs         reads a file from the ESP before boot services are released
 src/shell.rs           the in-kernel recovery shell

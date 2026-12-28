@@ -29,24 +29,46 @@ fi
 cp -a "${BUNDLE}/." "${WORK}/"
 rm -f "${LOG}"
 
-if ! "${VMRUN}" -T "${HOST_TYPE}" start "${VMX}" nogui >/dev/null 2>&1; then
-    echo "could not start the vmware vm" >&2
-    exit 1
-fi
-
-for ((i = 0; i < 120; i++)); do
-    if grep -aq "zuse:/>" "${LOG}" 2>/dev/null; then
-        break
+boot() {
+    rm -f "${LOG}"
+    if ! "${VMRUN}" -T "${HOST_TYPE}" start "${VMX}" nogui >/dev/null 2>&1; then
+        echo "could not start the vmware vm" >&2
+        exit 1
     fi
-    sleep 0.5
-done
+    for ((i = 0; i < 180; i++)); do
+        if grep -aq "zuse:/>" "${LOG}" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "the vmware vm did not reach the shell" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+}
 
-for expected in "zuse kernel 0.1.1" "cpu guards" "display:" "zuse user shell" "zuse:/>"; do
+stop() {
+    "${VMRUN}" -T "${HOST_TYPE}" stop "${VMX}" hard >/dev/null 2>&1 || true
+    sleep 1
+}
+
+boot
+for expected in "zuse kernel 0.1.1" "cpu guards" "display:" "disk: .* on ahci" "filesystem: formatted persistent disk" "zuse user shell" "zuse:/>"; do
     if ! grep -aq -- "${expected}" "${LOG}" 2>/dev/null; then
         echo "the vmware vm did not reach the shell" >&2
         tail -20 "${LOG}" >&2
         exit 1
     fi
 done
+stop
+
+boot
+for expected in "filesystem: persistent (" "zuse:/>"; do
+    if ! grep -aq -- "${expected}" "${LOG}" 2>/dev/null; then
+        echo "the vmware vm did not mount the persistent filesystem" >&2
+        tail -20 "${LOG}" >&2
+        exit 1
+    fi
+done
+stop
 
 echo "vmware boot test passed"

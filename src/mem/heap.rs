@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::uefi::{self, Status};
 
-const HEAP_PAGES: usize = 4096;
+const HEAP_PAGES: usize = 16384;
 const HEADER: usize = 16;
 const RESERVE: usize = 32;
 const MIN_BLOCK: usize = 32;
