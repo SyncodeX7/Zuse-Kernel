@@ -43,6 +43,7 @@ Zuse boots as a UEFI application, takes over the machine, sets up its own page t
 - Page tables and kernel stacks reclaimed on exit and exec
 - A Linux ABI entry through `syscall` and `int 0x81`
 - RustPython 0.6.1 running as a static Linux-ABI binary, staged from the ESP as `/bin/python`
+- An AHCI disk driver
 
 Starting a program with `run <path> &` returns to the shell right away, and `wait [pid]` collects its exit status. Sleeping and waiting for console input hand the cpu to other runnable processes.
 
