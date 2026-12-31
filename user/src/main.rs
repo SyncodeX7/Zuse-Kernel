@@ -22,6 +22,7 @@ const SYS_UNAME: usize = 63;
 const SYS_GETCWD: usize = 79;
 const SYS_CHDIR: usize = 80;
 const SYS_MKDIR: usize = 83;
+const SYS_RMDIR: usize = 84;
 const SYS_UNLINK: usize = 87;
 const SYS_GETPPID: usize = 110;
 const SYS_DATE: usize = 1000;
@@ -329,6 +330,7 @@ fn run(line: &str) -> bool {
             puts("ls [path]         list a directory\n");
             puts("cd [path]         change directory\n");
             puts("mkdir <path>      make a directory\n");
+            puts("rmdir <path>      remove an empty directory\n");
             puts("touch <path>      create an empty file\n");
             puts("write <path> <t>  write text to a file\n");
             puts("cat <path>        print a file\n");
@@ -618,6 +620,18 @@ fn run(line: &str) -> bool {
             let path = prepare(&mut path_buffer, text);
             if syscall1(SYS_UNLINK, path.as_ptr() as usize) < 0 {
                 puts("rm: cannot remove ");
+                puts(text);
+                puts("\n");
+            }
+        }
+        "rmdir" => {
+            let Some(text) = parts.next() else {
+                puts("usage: rmdir <path>\n");
+                return true;
+            };
+            let path = prepare(&mut path_buffer, text);
+            if syscall1(SYS_RMDIR, path.as_ptr() as usize) < 0 {
+                puts("rmdir: cannot remove ");
                 puts(text);
                 puts("\n");
             }

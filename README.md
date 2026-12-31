@@ -95,8 +95,8 @@ restored across context switches, so thread-local storage works.
 The calls wired up so far cover process startup and memory (`brk`, `mmap`,
 `munmap`, `mprotect`, `mremap`, `arch_prctl`, `set_tid_address`), files and
 metadata (`read`, `write`, `open`, `openat`, `close`, `lseek`, `stat`, `fstat`,
-`newfstatat`, `access`, `readlink`, `getcwd`, `chdir`, `mkdir`, `unlink`,
-`fcntl`, `ioctl`, `poll`), time and randomness (`nanosleep`, `gettimeofday`,
+`newfstatat`, `access`, `readlink`, `getcwd`, `chdir`, `mkdir`, `rmdir`, `unlink`,
+`truncate`, `ftruncate`, `fsync`, `fdatasync`, `sync`, `fcntl`, `ioctl`, `poll`), time and randomness (`nanosleep`, `gettimeofday`,
 `clock_gettime`, `time`, `getrandom`), basic signals (`rt_sigaction`,
 `rt_sigprocmask`, `sigaltstack`), and exit/exit_group. A few compatibility
 calls return zero, and everything else returns `ENOSYS`. There is no dynamic

@@ -23,6 +23,7 @@ const RECORD_PUT: u32 = 2;
 const RECORD_WRITE: u32 = 3;
 const RECORD_TRUNCATE: u32 = 4;
 const RECORD_REMOVE: u32 = 5;
+const RECORD_TRUNCATE_TO: u32 = 6;
 const MAX_PATH_LEN: usize = 4096;
 const MAX_FILE_SIZE: usize = 8 * 1024 * 1024;
 const MAX_RECORD_PAYLOAD: usize = MAX_FILE_SIZE + MAX_PATH_LEN + 16;
@@ -140,6 +141,12 @@ impl Node {
     pub fn truncate(&mut self) {
         if let Some(data) = self.data.owned_mut() {
             data.clear();
+        }
+    }
+
+    pub fn truncate_to(&mut self, length: usize) {
+        if let Some(data) = self.data.owned_mut() {
+            data.resize(length, 0);
         }
     }
 
@@ -468,6 +475,23 @@ impl FileSystem {
                     }
                 }
             }
+            RECORD_TRUNCATE_TO => {
+                if rest.len() < 8 {
+                    return false;
+                }
+                let Some(length) = get_u64(rest, 0) else {
+                    return false;
+                };
+                if length > MAX_FILE_SIZE as u64 {
+                    return false;
+                }
+                if let Ok(node) = self.resolve("/", path) {
+                    let mut guard = node.lock();
+                    if guard.kind() == Kind::File && guard.owned() {
+                        guard.truncate_to(length as usize);
+                    }
+                }
+            }
             RECORD_REMOVE => {
                 let _ = self.remove("/", path);
             }
@@ -496,6 +520,9 @@ impl FileSystem {
                 if end > MAX_FILE_SIZE as u64 {
                     return Err(Error::NoSpace);
                 }
+            }
+            RECORD_TRUNCATE_TO if data_offset > MAX_FILE_SIZE as u64 => {
+                return Err(Error::NoSpace);
             }
             _ => {}
         }
@@ -652,6 +679,30 @@ impl FileSystem {
 
     pub fn persist_truncate(&self, path: &str) -> Result<(), Error> {
         self.persist(RECORD_TRUNCATE, path, 0, &[])
+    }
+
+    pub fn truncate(&self, cwd: &str, path: &str, length: usize) -> Result<(), Error> {
+        let node = self.resolve(cwd, path)?;
+        let normalized = self.normalize(cwd, path);
+        self.truncate_node(&node, &normalized, length)
+    }
+
+    pub fn truncate_node(&self, node: &NodeRef, path: &str, length: usize) -> Result<(), Error> {
+        if length > MAX_FILE_SIZE {
+            return Err(Error::NoSpace);
+        }
+        {
+            let guard = node.lock();
+            if guard.kind() == Kind::Dir {
+                return Err(Error::IsDir);
+            }
+            if !guard.owned() {
+                return Err(Error::Invalid);
+            }
+        }
+        self.persist(RECORD_TRUNCATE_TO, path, length as u64, &[])?;
+        node.lock().truncate_to(length);
+        Ok(())
     }
 
     pub fn resolve(&self, cwd: &str, path: &str) -> Result<NodeRef, Error> {
@@ -840,6 +891,33 @@ impl FileSystem {
             out.push((name, kind));
         }
         Ok(out)
+    }
+
+    pub fn remove_dir(&self, cwd: &str, path: &str) -> Result<(), Error> {
+        let normalized = self.normalize(cwd, path);
+        let (parent, name) = self.parent(cwd, path)?;
+        let child = {
+            let guard = parent.lock();
+            if guard.kind != Kind::Dir {
+                return Err(Error::NotDir);
+            }
+            guard.children.get(&name).cloned().ok_or(Error::NotFound)?
+        };
+
+        let non_empty = {
+            let guard = child.lock();
+            if guard.kind() != Kind::Dir {
+                return Err(Error::NotDir);
+            }
+            !guard.children.is_empty()
+        };
+        if non_empty {
+            return Err(Error::NotEmpty);
+        }
+
+        self.persist(RECORD_REMOVE, &normalized, 0, &[])?;
+        parent.lock().children.remove(&name);
+        Ok(())
     }
 
     pub fn remove(&self, cwd: &str, path: &str) -> Result<(), Error> {
@@ -1040,11 +1118,12 @@ fn commit_superblock(
 
 fn record_payload_len(kind: u32, path_len: usize, data_len: usize) -> Option<usize> {
     match kind {
-        RECORD_MKDIR | RECORD_PUT | RECORD_TRUNCATE | RECORD_REMOVE | RECORD_WRITE => {}
+        RECORD_MKDIR | RECORD_PUT | RECORD_TRUNCATE | RECORD_REMOVE | RECORD_WRITE
+        | RECORD_TRUNCATE_TO => {}
         _ => return None,
     }
     let mut payload = 4usize.checked_add(path_len)?;
-    if kind == RECORD_WRITE {
+    if kind == RECORD_WRITE || kind == RECORD_TRUNCATE_TO {
         payload = payload.checked_add(8)?;
     }
     payload = payload.checked_add(data_len)?;
@@ -1084,13 +1163,13 @@ fn write_record_at(
     if payload_len > MAX_RECORD_PAYLOAD || payload_len > u32::MAX as usize {
         return Err(Error::NoSpace);
     }
-    let mut prefix = Vec::with_capacity(
-        RECORD_HEADER + 4 + path.len() + if kind == RECORD_WRITE { 8 } else { 0 },
-    );
+    let has_extra = kind == RECORD_WRITE || kind == RECORD_TRUNCATE_TO;
+    let mut prefix =
+        Vec::with_capacity(RECORD_HEADER + 4 + path.len() + if has_extra { 8 } else { 0 });
     prefix.resize(RECORD_HEADER, 0);
     prefix.extend_from_slice(&(path.len() as u32).to_le_bytes());
     prefix.extend_from_slice(path.as_bytes());
-    if kind == RECORD_WRITE {
+    if has_extra {
         prefix.extend_from_slice(&data_offset.to_le_bytes());
     }
     prefix[..8].copy_from_slice(&RECORD_MAGIC);

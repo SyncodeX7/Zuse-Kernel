@@ -6,6 +6,7 @@ use crate::arch::x86_64::cpu::UserAccess;
 use crate::arch::x86_64::interrupts::Registers;
 use crate::arch::x86_64::{enable_interrupts, rtc, timer};
 use crate::console;
+use crate::disk;
 use crate::mem::{paging, user};
 use crate::process;
 use crate::random;
@@ -26,6 +27,7 @@ const SYS_UNAME: usize = 63;
 const SYS_GETCWD: usize = 79;
 const SYS_CHDIR: usize = 80;
 const SYS_MKDIR: usize = 83;
+const SYS_RMDIR: usize = 84;
 const SYS_UNLINK: usize = 87;
 const SYS_GETUID: usize = 102;
 const SYS_GETPPID: usize = 110;
@@ -54,7 +56,6 @@ const EIO: isize = -5;
 const ENOEXEC: isize = -8;
 const EBADF: isize = -9;
 const EAGAIN: isize = -11;
-const EACCES: isize = -13;
 const EFAULT: isize = -14;
 const EEXIST: isize = -17;
 const ENOTDIR: isize = -20;
@@ -66,6 +67,7 @@ const ENOSPC: isize = -28;
 const ESPIPE: isize = -29;
 const ERANGE: isize = -34;
 const ENOSYS: isize = -38;
+const ENOTEMPTY: isize = -39;
 
 const ARCH_SET_GS: u64 = 0x1001;
 const ARCH_SET_FS: u64 = 0x1002;
@@ -182,6 +184,7 @@ pub fn handle(registers: &mut Registers) -> u64 {
         SYS_GETCWD => getcwd(registers.rdi as usize, registers.rsi as usize),
         SYS_CHDIR => chdir(registers.rdi as usize),
         SYS_MKDIR => mkdir(registers.rdi as usize),
+        SYS_RMDIR => rmdir(registers.rdi as usize),
         SYS_UNLINK => unlink(registers.rdi as usize),
         SYS_GETUID => 0,
         SYS_GETPPID => process::parent_pid() as isize,
@@ -268,9 +271,13 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
         39 | 186 => process::current_pid() as isize,
         63 => uname(registers.rdi as usize),
         72 => fcntl(registers.rdi as usize),
+        74 | 75 => fsync_fd(registers.rdi as usize),
+        76 => truncate_path(registers.rdi as usize, registers.rsi as isize),
+        77 => ftruncate_fd(registers.rdi as usize, registers.rsi as isize),
         79 => getcwd(registers.rdi as usize, registers.rsi as usize),
         80 => chdir(registers.rdi as usize),
         83 => mkdir(registers.rdi as usize),
+        84 => rmdir(registers.rdi as usize),
         87 => unlink(registers.rdi as usize),
         89 => readlink(
             registers.rdi as usize,
@@ -282,6 +289,7 @@ pub fn handle_linux(registers: &mut Registers) -> u64 {
         110 => process::parent_pid() as isize,
         131 => sigaltstack(registers.rsi as usize),
         158 => arch_prctl(registers.rdi, registers.rsi),
+        162 => sync_disk(),
         201 => time_syscall(registers.rdi as usize),
         218 => process::set_tid_address(registers.rdi) as isize,
         228 => clock_gettime(registers.rdi as usize, registers.rsi as usize),
@@ -1058,6 +1066,75 @@ fn unlink(pointer: usize) -> isize {
     }
 }
 
+fn rmdir(pointer: usize) -> isize {
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
+    match fs.remove_dir(&cwd, &path) {
+        Ok(()) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn truncate_path(pointer: usize, length: isize) -> isize {
+    if length < 0 {
+        return EINVAL;
+    }
+    let Some(path) = user_string(pointer, MAX_PATH) else {
+        return EFAULT;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    let Some(cwd) = process::with_files(|files| files.cwd.clone()) else {
+        return EINVAL;
+    };
+    match fs.truncate(&cwd, &path, length as usize) {
+        Ok(()) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn ftruncate_fd(fd: usize, length: isize) -> isize {
+    if length < 0 {
+        return EINVAL;
+    }
+    let Some((node, path)) = process::with_files(|files| {
+        let entry = files.descriptors.get(fd)?.as_ref()?;
+        if !entry.writable {
+            return None;
+        }
+        Some((entry.node.clone(), entry.path.clone()))
+    })
+    .flatten() else {
+        return EBADF;
+    };
+    let Some(fs) = vfs::get() else {
+        return ENOENT;
+    };
+    match fs.truncate_node(&node, &path, length as usize) {
+        Ok(()) => 0,
+        Err(error) => errno(error),
+    }
+}
+
+fn fsync_fd(fd: usize) -> isize {
+    if fd_node(fd).is_none() {
+        return EBADF;
+    }
+    if disk::flush() { 0 } else { EIO }
+}
+
+fn sync_disk() -> isize {
+    if disk::flush() { 0 } else { EIO }
+}
+
 fn uname(pointer: usize) -> isize {
     let mut out = [0u8; 390];
     let fields: [&[u8]; 6] = [b"Zuse", b"zuse", b"0.1.1", b"0.1.1", b"x86_64", b""];
@@ -1140,7 +1217,7 @@ fn errno(error: Error) -> isize {
         Error::NotDir => ENOTDIR,
         Error::IsDir => EISDIR,
         Error::Exists => EEXIST,
-        Error::NotEmpty => EACCES,
+        Error::NotEmpty => ENOTEMPTY,
         Error::Invalid => EINVAL,
         Error::NoSpace => ENOSPC,
         Error::Io => EIO,

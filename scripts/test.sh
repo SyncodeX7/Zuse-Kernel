@@ -22,9 +22,12 @@ wait_for() {
 (
     wait_for "${LOG}" "zuse:/>"
     sleep 1
-    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/hello &\nsleep 1\nwait\nwait 999\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\n'
+    printf 'uname\nneofetch\npid\nppid\nps\nls /\ncat /readme\nrun /bin/hello\nrun /bin/hello &\nsleep 1\nwait\nwait 999\nrun /bin/linux\nrun /bin/probe\nmkdir /tmp/demo\nwrite /tmp/demo/note hello from the fs\ncat /tmp/demo/note\nmkdir /tmp/emptydir\nrmdir /tmp/emptydir\nrmdir /tmp/demo\nwrite /tmp/demo/cut abcdefgh\n'
     if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
         printf 'python -V\npython -c '\''print("python says hello from zuse", 1+1)'\''\n'
+        printf 'python -c '\''import os; os.truncate("/tmp/demo/cut", 4); os.sync()'\''\n'
+        printf 'python -c '\''import os; fd=os.open("/tmp/demo/ft", os.O_RDWR|os.O_CREAT, 420); os.write(fd, b"123456"); os.ftruncate(fd, 4); os.fsync(fd); os.close(fd)'\''\n'
+        printf 'python -c '\''print(open("/tmp/demo/ft","rb").read())'\''\n'
     fi
     printf 'exit\nmem\nuname\n'
     sleep 8
@@ -174,6 +177,12 @@ if ! grep -q "hello from the fs" "${LOG}"; then
     exit 1
 fi
 
+if ! grep -q "rmdir: cannot remove /tmp/demo" "${LOG}"; then
+    echo "rmdir removed a non-empty directory" >&2
+    tail -20 "${LOG}" >&2
+    exit 1
+fi
+
 if ! grep -q "disk: .* on ahci" "${LOG}"; then
     echo "the ahci disk was not found" >&2
     tail -20 "${LOG}" >&2
@@ -199,6 +208,12 @@ if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
         exit 1
     fi
 
+    if ! grep -q "b'1234'" "${LOG}"; then
+        echo "ftruncate or fsync did not work" >&2
+        tail -30 "${LOG}" >&2
+        exit 1
+    fi
+
     if ! grep -q "exit status 0" "${LOG}"; then
         echo "python did not exit cleanly" >&2
         tail -30 "${LOG}" >&2
@@ -211,7 +226,10 @@ rm -f "${PERSIST_LOG}"
 (
     wait_for "${PERSIST_LOG}" "zuse:/>"
     sleep 1
-    printf 'cat /tmp/demo/note\nls /tmp\n'
+    printf 'cat /tmp/demo/note\nls /tmp\nls /tmp/emptydir\n'
+    if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
+        printf 'cat /tmp/demo/cut\npython -c '\''print(open("/tmp/demo/ft","rb").read())'\''\n'
+    fi
     sleep 2
 ) | timeout 60 env BUILD="${BUILD}" HEADLESS=1 "${ROOT}/scripts/qemu.sh" >"${PERSIST_LOG}" 2>&1 || true
 
@@ -229,6 +247,26 @@ fi
 
 if ! grep -q "d demo" "${PERSIST_LOG}"; then
     echo "a directory written before reboot did not survive" >&2
+    tail -20 "${PERSIST_LOG}" >&2
+    exit 1
+fi
+
+if [[ -f "${BUILD}/esp/EFI/Zuse/PYTHON.ELF" ]]; then
+    if ! grep -q "abc" "${PERSIST_LOG}"; then
+        echo "a truncated file did not survive" >&2
+        tail -20 "${PERSIST_LOG}" >&2
+        exit 1
+    fi
+
+    if ! grep -q "b'1234'" "${PERSIST_LOG}"; then
+        echo "an ftruncated file did not survive" >&2
+        tail -20 "${PERSIST_LOG}" >&2
+        exit 1
+    fi
+fi
+
+if ! grep -q "ls: /tmp/emptydir: no such directory" "${PERSIST_LOG}"; then
+    echo "a removed directory came back after reboot" >&2
     tail -20 "${PERSIST_LOG}" >&2
     exit 1
 fi

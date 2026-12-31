@@ -408,7 +408,7 @@ pub fn write_sectors(lba: u64, data: &[u8]) -> bool {
 pub fn flush() -> bool {
     let mut guard = DEVICE.lock();
     let Some(device) = guard.as_mut() else {
-        return false;
+        return true;
     };
     execute(device, ATA_FLUSH_CACHE_EXT, 0, 0, false, 0)
 }
